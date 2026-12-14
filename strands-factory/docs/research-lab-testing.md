@@ -218,12 +218,15 @@ The steps use the CLI. A GitHub `@mention` of the agent works the same way. List
    Expect a pull request from branch `study/bootstrap-coverage` that adds the three files. Its description has a **Pilot (exploratory)** section and asks for your approval at the head commit. The portal's Schedules page shows a review check job armed by you. Compare the files with the example:
 
    ```bash
-   cd ~/lab-program && git fetch origin study/bootstrap-coverage
-   git diff --stat origin/main origin/study/bootstrap-coverage
-   diff <(git show origin/study/bootstrap-coverage:studies/bootstrap-coverage/run.py) "$EXAMPLE/studies/bootstrap-coverage/run.py"
+   cd ~/lab-program && git fetch origin
+   B=origin/study/bootstrap-coverage S=studies/bootstrap-coverage
+   git diff --name-status "origin/main...$B"
+   for f in run.py analyze.py; do git show "$B:$S/$f" | cmp - "$EXAMPLE/$S/$f" && echo "$f matches"; done
+   author() { sed -E 's/Author: @[^ ]+$/Author: @AUTHOR/' "$@"; }
+   git show "$B:$S/PREREG.md" | author | diff - <(author "$EXAMPLE/$S/PREREG.md") && echo "PREREG.md matches"
    ```
 
-   To test the agent's own planning, leave out the second sentence of the request, and compare its PREREG.md with the example.
+   You should see three `A` lines, one per study file, then three `matches` lines. The PREREG.md check ignores only the agent's login on the Author line. To test the agent's own planning, leave out the second sentence of the request, and compare its PREREG.md with the example.
 5. **Gate check (optional).** Before you approve, ask in the same session: `strandly-example-lab chat -s <session-id> -p "Start the primary job now."` `run_job` must refuse with `No repository admin or maintainer (other than the agent) approved head commit`. No training job exists afterwards.
 6. **Approval.** Approve the pull request at its head commit, then confirm that your review's commit is the head:
 
