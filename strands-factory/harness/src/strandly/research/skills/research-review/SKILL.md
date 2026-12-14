@@ -23,9 +23,11 @@ or negative result is never a finding by itself.
 1. **Route (you).** `git fetch origin pull/<N>/head:pr-<N>` and `git checkout pr-<N>`. Read the
    diff, PREREG.md, RESULTS.md if present, the question issue, and the approving reviews with
    their commit SHAs. Record the head and base SHAs and the freeze: the most recent maintainer
-   approval (role `admin` or `maintain`, not you) at an ancestor of the head, with only the
-   study's RESULTS.md and FINDINGS.md changed since. The confirmatory jobs ran at that SHA. Find
-   it with the approved commits, newest first:
+   approval at an ancestor of the head, with only the study's RESULTS.md and FINDINGS.md changed
+   since. A maintainer is a reviewer other than you whose
+   `/repos/<owner>/<repo>/collaborators/<login>/permission` role is `admin` or `maintain`. The
+   confirmatory jobs ran at the freeze. Find it from the maintainers' approved commits, newest
+   first:
 
    ```bash
    APPROVED="<sha> <sha>" STUDY="studies/<slug>"
