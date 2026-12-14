@@ -260,6 +260,8 @@ Set these in the profile's `context` or pass them with `-c key=value`.
 | `traces_sampler_arg` | unset | The sampled fraction (`OTEL_TRACES_SAMPLER_ARG`, `0` to `1`) that the `traceidratio` samplers need |
 | `actions_schedule_repositories` | unset | Comma-separated repositories whose workflow runs may create or change scheduled jobs |
 | `transcribe_languages` | unset (identify the language) | Comma-separated language codes, such as `en-US,de-DE`, for the Amazon Transcribe transcripts of audio attachments. One code fixes the language; several limit language identification to them. See [Send audio](using-strands-factory.md#send-audio) |
+| `research_jobs` | `false` | Creates the ResearchJobs stack (evidence bucket, SageMaker job role, grants) and gives check jobs `job_status`. Deploy it after the AgentRuntime and Sandbox stacks. See [Research jobs](research-jobs.md) |
+| `research_jobs_image` | unset | The training image URI the job role may pull, such as an AWS Deep Learning Container. Required when `research_jobs` is `true` |
 | `dev_callbacks` | `true` when `env` is `dev`, else `false` | Adds `http://localhost:5173` and `http://localhost:5174` to the portal's sign-in redirects and the Dashboard API's CORS origins, so `npm run dev` can sign in against this deployment. See [Sign-in](security.md#sign-in) before you turn it on outside `dev` |
 
 ## Extend it

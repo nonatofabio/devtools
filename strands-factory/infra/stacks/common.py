@@ -148,6 +148,13 @@ AGENT_TAG_VALUE = "strandly"          # agent-created, ephemeral test resources
 INFRA_TAG_VALUE = "strandly-infra"    # provisioner-created prod backends (off-limits to the agent)
 MANAGED_NAME_PREFIX = "strandly-managed"  # S3 bucket name prefix the agent must use (name-scoped)
 
+# --- research jobs (ResearchJobsStack; harness tools/run_job.py) ---
+# The tag keys of every training job; the agent may create a job with exactly these. Mirrors
+# strandly.tools.run_job.JOB_TAG_KEYS (tests/test_infra_constants_sync.py).
+JOB_TAG_KEYS = ("ManagedBy", "repo", "pr", "sha", "study", "spec", "approver")
+# The check runner's job-name prefix variable. Mirrors strandly.core.config.JOB_PREFIX.
+JOB_PREFIX_ENV = "STRANDLY_JOB_PREFIX"
+
 # Session store (DataStack sessions bucket). Top-level key prefixes the runtime writes — mirrors
 # strandly.core.constants SESSION_STORE_*_PREFIX (guarded by tests/test_infra_constants_sync).
 SESSION_STORE_PREFIXES = ("session", "context")
@@ -423,6 +430,25 @@ class Naming:
     @property
     def check_runner_function(self) -> str:
         return f"{self.hyphen}-check-runner"
+
+    @property
+    def sandbox_exec_role(self) -> str:
+        """The sandbox runtime's execution role (SandboxStack), fixed so other stacks can grant to it."""
+        return f"{self.hyphen}-sandbox-runtime-exec"
+
+    @property
+    def job_prefix(self) -> str:
+        """Research training jobs are named ``<this><sha7>-<spec>`` (harness ``tools/run_job.py``)."""
+        return f"{self.agent_tag}-"
+
+    @property
+    def research_job_role(self) -> str:
+        """The role SageMaker runs research jobs as; the agent may pass only this role."""
+        return f"{self.hyphen}-research-job"
+
+    def research_bucket(self, account: str) -> str:
+        """The research evidence bucket: study code under ``code/``, job results under ``jobs/``."""
+        return f"{self.hyphen}-research-{account}"
 
     @property
     def audit_function(self) -> str:

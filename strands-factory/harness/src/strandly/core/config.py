@@ -61,6 +61,9 @@ JOB_IMAGE = "STRANDLY_JOB_IMAGE"
 JOB_INSTANCE_TYPES = "STRANDLY_JOB_INSTANCE_TYPES"
 JOB_MAX_RUNTIME_HOURS = "STRANDLY_JOB_MAX_RUNTIME_HOURS"
 JOB_MAX_INSTANCES = "STRANDLY_JOB_MAX_INSTANCES"
+# The check runner's job-name prefix (Scheduler stack, with research jobs on): ``job_status`` reads
+# only training jobs whose names start with it. Unset ⇒ checks have no ``job_status``.
+JOB_PREFIX = "STRANDLY_JOB_PREFIX"
 # Owner write allow-list for the `use_github` tool (comma-separated owners). When set and
 # empty (or absent) denies writes. Installation defaults are explicit profile inputs.
 ALLOWED_OWNERS = "STRANDLY_ALLOWED_OWNERS"

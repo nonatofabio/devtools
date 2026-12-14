@@ -115,8 +115,31 @@ Set these in the config secret or the runtime's environment. The tool turns on o
 | `STRANDLY_JOB_MAX_RUNTIME_HOURS` | No | The runtime cap per job, 1 to 672. Default 24 |
 | `STRANDLY_JOB_MAX_INSTANCES` | No | The instance cap per job. Default 1 |
 
-The agent runtime's role needs `sagemaker:CreateTrainingJob`, `DescribeTrainingJob`, `StopTrainingJob` and `AddTags` on its own job names, `iam:PassRole` on the job role, and `s3:PutObject` on `code/*`.
+The `ResearchJobs` stack below creates the role and the bucket, and grants the agent runtime what the tool needs.
+
+## Deploy the stack
+
+Set the [stack switches](deploy.md#stack-switches) `research_jobs` to `true` and `research_jobs_image` to the training image URI. The `ResearchJobs` stack attaches grants to the agent runtime and sandbox roles by name, so deploy it after both exist. Its `ConfigKeys` output lists the three keys to add to the config secret.
+
+The stack creates these resources:
+
+| Resource | What it allows |
+|---|---|
+| Evidence bucket `<name>-<env>-research-<account>` | Private: all four Block Public Access settings, TLS only, S3-managed encryption, versioning, bucket-owner object ownership, kept on stack deletion. A bucket policy refuses writes under `jobs/` from any role but the job role |
+| Job role `<name>-<env>-research-job` | Trusted by `sagemaker.amazonaws.com` in this account. It reads `code/*`, writes `jobs/*`, writes this deployment's streams in `/aws/sagemaker/TrainingJobs`, and pulls the configured image |
+| Agent runtime grant | `CreateTrainingJob` and `AddTags` on `training-job/<tag>-*`, only with `ManagedBy=<tag>` and the job's tag keys, and `AddTags` only while creating. `DescribeTrainingJob` and `StopTrainingJob` on `training-job/<tag>-*`. `iam:PassRole` on the job role, only to SageMaker. Writes to `code/*` |
+| Sandbox grant | Reads `code/*` and `jobs/*`, and lists the bucket. No writes |
+| Check runner grant | `DescribeTrainingJob` on `training-job/<tag>-*`, and the job-name prefix in its environment |
 
 ## Wait for the job
 
-A training job can run for hours, and an agent run lives at most 8 hours. So the agent never waits inside a run. After `start`, it arms a check job with the `schedule` tool and ends its turn ([Wait for something](using-strands-factory.md#wait-for-something)). When the check fires, the conversation wakes, and the agent reads the result with `run_job` `status`.
+A training job can run for hours, and an agent run lives at most 8 hours. So the agent never waits inside a run. After `start`, it arms a check job with the `schedule` tool and ends its turn ([Wait for something](using-strands-factory.md#wait-for-something)). With research jobs on, a check can call `job_status`, which describes one of the deployment's training jobs. This check wakes the conversation once, when the job ends:
+
+```python
+job = await job_status("JOB_NAME")
+ended = job["status"] in ("Completed", "Failed", "Stopped")
+reason = f": {job['failure_reason']}" if job["failure_reason"] else ""
+{"fire": ended, "done": ended, "summary": f"{job['name']} ended {job['status']}{reason}"}
+```
+
+Replace `JOB_NAME` with the name `start` returned, and arm it every 15 minutes or so. On the wake-up, the agent reads `s3://<bucket>/jobs/<job-name>/output/model.tar.gz` from the sandbox, which has read access.
