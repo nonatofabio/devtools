@@ -28,8 +28,9 @@ The model's input names a PR, a study directory and a spec name. Every value tha
 3. It checks the approval at that SHA (see [The approval rule](#the-approval-rule)).
 4. It downloads the repository archive at the SHA and keeps only the study directory.
 5. It reads the `job <spec>` block from the study's `PREREG.md` and checks every field against the caps.
-6. It adds a trusted launcher, `strandly_job.py`, and uploads the archive to the evidence bucket.
-7. It creates the training job and returns the job name, SHA, approver, instance, caps and S3 locations.
+6. It reads the PR, its reviews and the approver's role again. The PR must still be open in the same repository at the same SHA, and the same approval must still hold. Otherwise nothing is written.
+7. It adds a trusted launcher, `strandly_job.py`, and uploads the archive to the evidence bucket.
+8. It creates the training job and returns the job name, SHA, approver, instance, caps and S3 locations.
 
 The job name is `<tag>-<sha7>-<spec>`, where `<tag>` is the deployment's `ManagedBy` tag value (`{name}-{environment}`). The name is fixed by the commit and the spec. So each (SHA, spec) pair runs once, and a second start fails because the job exists. A new commit needs a new approval.
 
@@ -52,13 +53,15 @@ The tool refuses the request, and starts nothing, when:
 
 - the PR URL is not a `https://github.com/<owner>/<repo>/pull/<number>` URL, or the repository is not managed,
 - the PR is closed or merged, or no approval meets the rule above,
-- the study path is absolute, contains `..`, or has no `PREREG.md` at the SHA,
+- the study path is absolute, contains `..`, is longer than 256 characters, or has no `PREREG.md` at the SHA. The path becomes a tag value, and SageMaker allows at most 256 characters,
 - `PREREG.md` has no `job <spec>` block, or more than one,
 - the block is not strict JSON, has an unknown field, or lacks a required one,
 - the entrypoint or analysis is not a `.py` path inside the study, or does not exist at the SHA,
 - the instance type is not on the allow-list, or the instance count or runtime is above its cap,
-- the study holds a symbolic link, a special file, or a file named `strandly_job.py` at its top level,
-- the archive holds an absolute or `..` path, or the study is larger than 20 MB.
+- the study holds a symbolic link, a special file, or a file or directory named `strandly_job.py` at its top level,
+- the archive holds an absolute or `..` path, more than 20,000 entries, or more than 1 GB unpacked (headers included),
+- the study is larger than 20 MB,
+- the PR, its head SHA or the approval changed between the first check and the upload.
 
 ## The job block
 
