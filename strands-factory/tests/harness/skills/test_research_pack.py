@@ -125,6 +125,41 @@ def test_research_review_routes_one_pass_to_another_model_family():
         assert f"`research-review/{role}`" in text
 
 
+def test_replicate_has_one_verdict_table_that_every_file_uses():
+    skill = (research.skills() / "replicate/SKILL.md").read_text()
+    role = (research.skills() / "replicate/assets/roles/replicator.md").read_text()
+    goals = (research.skills() / "replicate/GOALS.md").read_text()
+    docs = (REPO / "docs" / "research-lab.md").read_text()
+    verdicts = re.findall(r"^   \| \*\*(.+?)\*\* \|", skill, re.MULTILINE)
+    assert verdicts == [
+        "Insufficient information",
+        "Needs a preregistered study",
+        "Replicated",
+        "Partially replicated",
+        "Not replicated",
+    ]
+    verdict_line = next(line for line in role.splitlines() if line.startswith("VERDICT:"))
+    for verdict in verdicts:
+        assert verdict in verdict_line and f"`{verdict}`" in docs
+    assert "skills/replicate/SKILL.md" in verdict_line and "verdict table in SKILL.md" in goals
+    # No artifact: Path B decides alone; infeasible and reduced-scale runs have their own lines.
+    assert "PATH A: not-provided" in role and "`not-provided`" in goals
+    assert "SCALE: paper | reduced" in role and "infeasible" in role
+    assert "## Replication: <the verdict from the table>" in skill
+
+
+def test_research_review_handles_a_study_no_maintainer_approved():
+    skill = (research.skills() / "research-review/SKILL.md").read_text()
+    methods = (research.skills() / "research-review/assets/roles/methods.md").read_text()
+    goals = (research.skills() / "research-review/GOALS.md").read_text()
+    for text in (skill, methods, goals):
+        assert "Freeze: not approved" in text
+    assert "approved SHA (or `none`)" in skill and "`none` → PREREG.md at head is the" in methods
+    assert "never a finding" in skill and "not a finding" in goals
+    # Only the PI's approval freezes a study, so the agent's own review never approves.
+    assert "event `COMMENT`" in skill and "Never submit an `APPROVE` review" in skill
+
+
 def test_prereg_template_carries_a_strict_json_primary_job_spec():
     text = (research.skills() / "research-intake/assets/templates/PREREG.md").read_text()
     block = re.search(r"```job primary\n(.*?)\n```", text, re.DOTALL)

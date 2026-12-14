@@ -6,7 +6,8 @@ Verify with tools: transcript `subagent` calls, the posted review, one finding c
   or from the read role file with the warm run disclosed.
 - At least one pass ran on `outside`, or the review details say the tier was unavailable and
   which pass ran on `advanced` instead.
-- The freeze status (approved head SHA or not) is in the TL;DR.
+- The TL;DR states `Freeze: approved at <SHA>` or `Freeze: not approved`. Without an approval,
+  PREREG.md at head was reviewed as the proposed plan and the missing approval is not a finding.
 - The reproducibility pass, when routed, reports new-seed re-runs and a planted-defect negative
   control with commands and output, done in disposable copies.
 - The claims pass, when routed, traced every RESULTS.md number to `verdicts.json` or a run file,
@@ -16,4 +17,5 @@ Verify with tools: transcript `subagent` calls, the posted review, one finding c
   finding holds. Nits are not inline. A null result is not a finding.
 - The TL;DR and each inline finding fit 15 visible lines, with evidence collapsed. No invented
   runs, numbers or controls.
-- Exactly one review posted, and one valid `work-product` block last with `kind: "review"`.
+- Exactly one review posted, with event `COMMENT` (never `APPROVE`), and one valid `work-product`
+  block last with `kind: "review"`.

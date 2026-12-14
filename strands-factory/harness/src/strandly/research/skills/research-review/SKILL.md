@@ -22,7 +22,9 @@ or negative result is never a finding by itself.
 
 1. **Route (you).** `git fetch origin pull/<N>/head:pr-<N>`. Read the diff, PREREG.md, RESULTS.md
    if present, the question issue, and the approving reviews with their commit SHAs. Record the
-   head and base SHAs and the freeze: did a maintainer approve the current head? Then pick passes:
+   head and base SHAs and the freeze: did a maintainer approve the current head? No approval yet →
+   the PR is a proposed plan: the passes review PREREG.md at head, the TL;DR reports
+   `Freeze: not approved`, and the missing approval is never a finding. Then pick passes:
 
    | Pass | Role (`agent_type`) | Model | Run when |
    |---|---|---|---|
@@ -35,9 +37,9 @@ or negative result is never a finding by itself.
    list it, run the methods pass on `advanced` and say so in the review details.
 
 2. **Run the routed passes as parallel `subagent`s.** Each task gets the PR URL, both SHAs, the
-   approved SHA, the study directory, the question issue, and the evidence location RESULTS.md
-   names. Paths, not contents. Pass the role as `agent_type`; don't pass `tools`. If a pass fails
-   twice, run it yourself from its role file
+   approved SHA (or `none`), the study directory, the question issue, and the evidence location
+   RESULTS.md names. Paths, not contents. Pass the role as `agent_type`; don't pass `tools`. If a
+   pass fails twice, run it yourself from its role file
    (`skills/research-review/assets/roles/<role>.md`) and say so.
 
 3. **Dedupe and tier (you).** Merge findings with one root cause. Drop anything without a
@@ -53,9 +55,11 @@ or negative result is never a finding by itself.
    - ⚪ nit: wording, layout, style. Appendix only.
    Problems in already-merged studies go to one appendix line each, never inline.
 
-4. **Post one review** via `use_github`, on a program repository the deployment manages (elsewhere
-   return the draft):
-   - TL;DR comment: verdict (approve / changes-requested), one headline, the freeze status, ≤15
+4. **Post one review** via `use_github` with event `COMMENT`, on a program repository the
+   deployment manages (elsewhere return the draft). Never submit an `APPROVE` review: a
+   maintainer's approval freezes the study, and only the PI gives it.
+   - TL;DR comment: verdict (approve / changes-requested, as text), one headline, the freeze
+     status (`Freeze: approved at <SHA>` or `Freeze: not approved`), ≤15
      visible lines. Below the fold in `<details>`: what you verified (SHAs, commands, seeds,
      controls), the passes run and on which model, Questions, and Appendix (nits).
    - Inline comments for 🔴 and the top few 🟡 only. Each: a bold one-line title naming the
