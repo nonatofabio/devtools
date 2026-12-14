@@ -28,7 +28,7 @@ The model's input names a PR, a study directory and a spec name. Every value tha
 3. It checks the approval at that SHA (see [The approval rule](#the-approval-rule)).
 4. It downloads the repository archive at the SHA and keeps only the study directory.
 5. It reads the `job <spec>` block from the study's `PREREG.md` and checks every field against the caps.
-6. It reads the PR, its reviews and the approver's role again. The PR must still be open in the same repository at the same SHA, and the same approval must still hold. Otherwise nothing is written.
+6. Right before the upload, it reads the reviews and the approver's role again, then the PR last. The same approval must still hold, and the PR must still be open in the same repository at the same SHA. Otherwise nothing is written. This catches a push, close or review change made before that last PR read. A push after the last read can't be caught: the job then runs the SHA that was approved, and a new run needs a new approval.
 7. It adds a trusted launcher, `strandly_job.py`, and uploads the archive to the evidence bucket.
 8. It creates the training job and returns the job name, SHA, approver, instance, caps and S3 locations.
 

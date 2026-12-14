@@ -366,15 +366,15 @@ def start_job(
     approver = _approver(repo, number, sha, token)
     files = _study_files(_download(f"/repos/{repo}/tarball/{sha}", token), study)
     job = _job_spec(files, spec, settings)
-    # The PR or its reviews may have changed during the reads above: check both again right
-    # before the first write, so the job runs only what is still approved.
-    if _open_pr(pr_path, allowed, token) != (repo, number, sha):
-        raise JobRefused(f"{repo}#{number} changed while the job was prepared; start it again.")
-    _approver(repo, number, sha, token, only=approver)
-
+    body = _source_archive(files, job)
     code_key = f"code/{name}/sourcedir.tar.gz"
     code_uri = f"s3://{settings.bucket}/{code_key}"
-    client("s3").put_object(Bucket=settings.bucket, Key=code_key, Body=_source_archive(files, job))
+    # The PR or its reviews may have changed during the reads above: check both again before
+    # the first write. The PR is read last, so a push during the review reads is caught too.
+    _approver(repo, number, sha, token, only=approver)
+    if _open_pr(pr_path, allowed, token) != (repo, number, sha):
+        raise JobRefused(f"{repo}#{number} changed while the job was prepared; start it again.")
+    client("s3").put_object(Bucket=settings.bucket, Key=code_key, Body=body)
     sagemaker = client("sagemaker")
     # Script mode, as the SageMaker Python SDK sends it: every hyperparameter value JSON-encoded.
     hyperparameters = {
