@@ -129,7 +129,7 @@ The stack creates these resources:
 | Resource | What it allows |
 |---|---|
 | Evidence bucket `<name>-<env>-research-<account>` | Private: all four Block Public Access settings, TLS only, S3-managed encryption, versioning, bucket-owner object ownership, kept on stack deletion. A bucket policy refuses writes under `jobs/` from any role but the job role |
-| Job role `<name>-<env>-research-job` | Trusted by `sagemaker.amazonaws.com` in this account. It reads `code/*`, writes `jobs/*`, writes this deployment's streams in `/aws/sagemaker/TrainingJobs`, and pulls the configured image |
+| Job role `<name>-<env>-research-job` | Trusted by `sagemaker.amazonaws.com` only for this account's `training-job/<tag>-*` jobs (`aws:SourceAccount` and `aws:SourceArn`). It reads `code/*`, writes `jobs/*`, writes this deployment's streams in `/aws/sagemaker/TrainingJobs`, and pulls the configured image |
 | Agent runtime grant | `CreateTrainingJob` and `AddTags` on `training-job/<tag>-*`, only with `ManagedBy=<tag>` and the job's tag keys, and `AddTags` only while creating. `DescribeTrainingJob` and `StopTrainingJob` on `training-job/<tag>-*`. `iam:PassRole` on the job role, only to SageMaker. Writes to `code/*` |
 | Sandbox grant | Reads `code/*` and `jobs/*`, and lists the bucket. No writes |
 | Check runner grant | `DescribeTrainingJob` on `training-job/<tag>-*`, and the job-name prefix in its environment |

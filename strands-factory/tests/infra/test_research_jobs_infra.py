@@ -80,7 +80,11 @@ def test_the_job_role_reads_code_writes_results_logs_and_pulls_one_image(templat
     trust = template.find_resources("AWS::IAM::Role")[role_id]["Properties"]["AssumeRolePolicyDocument"]
     assert trust["Statement"] == [{
         "Action": "sts:AssumeRole", "Effect": "Allow", "Principal": {"Service": "sagemaker.amazonaws.com"},
-        "Condition": {"StringEquals": {"aws:SourceAccount": "111111111111"}},
+        "Condition": {
+            "StringEquals": {"aws:SourceAccount": "111111111111"},
+            # Only this deployment's training jobs: another job in the account can't assume it.
+            "ArnLike": {"aws:SourceArn": _JOBS},
+        },
     }]
     (policy,) = [p["Properties"] for p in template.find_resources("AWS::IAM::Policy").values()
                  if p["Properties"]["Roles"] == [{"Ref": role_id}]]

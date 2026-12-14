@@ -57,8 +57,13 @@ class ResearchJobsStack(Stack):
             self,
             "JobRole",
             role_name=naming.research_job_role,
+            # Only this deployment's training jobs may assume it (SageMaker's confused-deputy guidance).
             assumed_by=iam.ServicePrincipal(
-                "sagemaker.amazonaws.com", conditions={"StringEquals": {"aws:SourceAccount": self.account}}
+                "sagemaker.amazonaws.com",
+                conditions={
+                    "StringEquals": {"aws:SourceAccount": self.account},
+                    "ArnLike": {"aws:SourceArn": jobs},
+                },
             ),
             description="Runs research jobs: reads code/, writes jobs/ and its logs, pulls the image.",
         )
