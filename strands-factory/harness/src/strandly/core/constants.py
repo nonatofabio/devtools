@@ -21,6 +21,9 @@ MODEL_TIERS: dict[str, tuple[str | None, str | None]] = {
     "fast": ("bedrock/global.anthropic.claude-haiku-5-5", "off"),
     "advanced": ("bedrock/global.anthropic.claude-fable-5-2", "max"),
 }
+#: The tier on another model family, offered only when STRANDLY_MODEL_OUTSIDE names its model
+#: (config.model_outside).
+MODEL_TIER_OUTSIDE = "outside"
 #: The web_fetch summarizer (the harness default for Bedrock is an older Haiku).
 WEB_FETCH_MODEL = "bedrock/global.anthropic.claude-haiku-5-5"
 #: A chat's ``model`` / ``effort`` payload keys and length limits. The harness model resolution is

@@ -62,6 +62,10 @@ GITHUB_THROTTLE_LIMIT = "STRANDLY_GITHUB_THROTTLE_LIMIT"
 # and its harness effort. Unset ⇒ the harness default model and ``constants.EFFORT_DEFAULT``.
 MODEL = "STRANDLY_MODEL"
 EFFORT = "STRANDLY_EFFORT"
+# The `outside` subagent tier: a harness model string from another model family, and its effort.
+# Unset model ⇒ no such tier; unset effort ⇒ "auto".
+MODEL_OUTSIDE = "STRANDLY_MODEL_OUTSIDE"
+EFFORT_OUTSIDE = "STRANDLY_EFFORT_OUTSIDE"
 # The profile's ``persona`` (``module:callable``) whose text replaces the default persona.md.
 PERSONA = "STRANDLY_PERSONA"
 # Durable run-ledger: a DynamoDB table that each deployed run is written through to (one row per
@@ -430,6 +434,14 @@ class Config:
 
         raw = self.get(EFFORT)
         return raw.strip() if raw and raw.strip() else EFFORT_DEFAULT
+
+    @property
+    def model_outside(self) -> tuple[str, str] | None:
+        """The ``outside`` subagent tier's model and effort, or ``None`` when the tier is off."""
+        model = (self.get(MODEL_OUTSIDE) or "").strip()
+        if not model:
+            return None
+        return model, (self.get(EFFORT_OUTSIDE) or "").strip() or "auto"
 
     @property
     def session_bucket(self) -> str | None:

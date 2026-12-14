@@ -162,12 +162,15 @@ Integrations turn on when their credential is in the config secret. The Backend 
 |---|---|
 | `STRANDLY_GITHUB_TOKEN` | `use_github` and the mention poller. Use a token for the agent's own GitHub account |
 | `STRANDLY_SANDBOX_GIT_TOKEN` | Native `git push` from the sandbox, and the GitHub reads of check jobs (sent to the check runner in its event). Use a narrower token than the agent's; for checks on private repositories add read-only Pull requests, Checks and Commit statuses. Without it, the agent can't arm a check that reads GitHub |
+| `STRANDLY_MODEL_OUTSIDE` | The `outside` subagent tier on this harness model string ([Models](architecture.md#models)). `STRANDLY_EFFORT_OUTSIDE` sets its effort and defaults to `auto` |
 
 `use_github` caps writes at 50 in a rolling 24 hours, counted from the bot's public events, for repositories granted by an `owner/repo-*` entry of `managed_repositories` and for writes with no repository, such as gists. Writes under a bare-owner entry are not counted or capped. Set `STRANDLY_GITHUB_THROTTLE_LIMIT` in the config secret to change the cap, or `STRANDLY_GITHUB_THROTTLE_ENABLED` to `false` to turn it off.
 
 `strands-factory provision --github-token "$TOKEN"` writes `STRANDLY_GITHUB_TOKEN` into the config secret after its deploy. Never pass a token as CDK context: CDK writes context values into the template and `cdk.out` in plaintext, so the app rejects `-c github_token`.
 
 The runtime role grants Amazon Bedrock model invocation (`bedrock:InvokeModel*`) and Bedrock Mantle inference (`bedrock-mantle:CreateInference`), so `bedrock/` and `bedrock-mantle/` models work wherever the account has access to them. A [chat model](architecture.md#models) on any other provider gets no credentials from the deployment, and its first model call fails.
+
+A `bedrock/` model in `STRANDLY_MODEL_OUTSIDE` needs no new grant. The runtime role may invoke every foundation model and inference profile, and any Bedrock resource of its own account in its Region. That covers the account's `project/default` resource, which the example `bedrock/global.openai.gpt-5.6-sol` also needs according to its model card. The role may also start the AWS Marketplace subscription that a third-party model's first call triggers. That first call accepts the model's [license agreement](https://aws.amazon.com/legal/bedrock/third-party-models/) for the account. Your account must still have [access to the model](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html) in the deployment's Region. A model on any other provider gets no credentials, like a chat model.
 
 Slack uses its own secret with `bot_token` and `signing_secret`. Slack issues the first two only after the app exists, so set Slack up in this order:
 

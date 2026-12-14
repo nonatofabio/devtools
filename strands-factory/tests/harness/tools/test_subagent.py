@@ -313,6 +313,61 @@ async def test_unknown_model_fails_before_any_child_is_built(tmp_path, assembled
     assert assembled == []
 
 
+OUTSIDE = {"STRANDLY_MODEL_OUTSIDE": "bedrock/global.openai.gpt-5.6-sol", "STRANDLY_EFFORT_OUTSIDE": "high"}
+
+
+def _configured_tool(tmp_path, values: dict[str, str]):
+    config = Config(values=values)
+    return make_subagent_tool(config, RuntimeContext(cwd=str(tmp_path)), NotASandboxLocalEnvironment())
+
+
+@pytest.mark.asyncio
+async def test_without_its_model_the_outside_tier_is_absent_and_refused(tmp_path, assembled):
+    tool = _configured_tool(tmp_path, {"STRANDLY_EFFORT_OUTSIDE": "high"})
+    model = tool.tool_spec["inputSchema"]["json"]["properties"]["model"]
+    assert model["enum"] == ["default", "fast", "advanced"]
+    assert "outside" not in json.dumps(tool.tool_spec)
+
+    status, text, _ = await _call(tool, {"task": "x", "model": "outside"})
+
+    assert status == "error" and "unknown model tier 'outside'" in text
+    assert assembled == []
+
+
+@pytest.mark.asyncio
+async def test_a_configured_outside_tier_is_offered_and_builds_its_model(tmp_path, assembled):
+    tool = _configured_tool(tmp_path, OUTSIDE)
+    model = tool.tool_spec["inputSchema"]["json"]["properties"]["model"]
+    assert model["enum"] == ["default", "fast", "advanced", "outside"]
+    assert "- outside: A model from another family than yours" in model["description"]
+
+    assert (await _call(tool, {"task": "x", "model": "outside"}))[0] == "success"
+    assert (await _call(tool, {"task": "x"}))[0] == "success"
+
+    outside, default = assembled
+    assert (outside["model"], outside["effort"]) == ("bedrock/global.openai.gpt-5.6-sol", "high")
+    assert (default["model"], default["effort"]) == (None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("values", "reason"),
+    [
+        ({"STRANDLY_MODEL_OUTSIDE": "nope/x"}, "Unknown model provider 'nope'"),
+        ({**OUTSIDE, "STRANDLY_EFFORT_OUTSIDE": "huge"}, "Unknown effort 'huge'"),
+        (
+            {"STRANDLY_MODEL_OUTSIDE": "bedrock/us.amazon.nova-pro-v1:0", "STRANDLY_EFFORT_OUTSIDE": "high"},
+            "Effort 'high' is not supported",
+        ),
+    ],
+    ids=["provider", "effort", "effort-not-offered"],
+)
+async def test_an_outside_tier_the_harness_cannot_build_is_refused(tmp_path, assembled, values, reason):
+    status, text, _ = await _call(_configured_tool(tmp_path, values), {"task": "x", "model": "outside"})
+    assert status == "error" and "`outside` tier's model cannot be built" in text and reason in text
+    assert assembled == []
+
+
 @pytest.mark.asyncio
 async def test_children_share_the_parent_sandbox_and_mcp_clients(tmp_path, assembled):
     sandbox, clients = object(), [object()]
@@ -410,6 +465,23 @@ def test_the_default_tier_inherits_the_top_agents_effort(tmp_path, monkeypatch):
     _child(tmp_path, model="fast")
     _child(tmp_path, model="advanced")
     assert seen == [(DEFAULT_MODEL, "medium"), MODEL_TIERS["fast"], MODEL_TIERS["advanced"]]
+
+
+def test_the_outside_tier_resolves_like_strandly_model(tmp_path, monkeypatch):
+    import strands_harness.agent as harness_agent
+
+    seen: list[tuple[str, str]] = []
+
+    def resolve(model: Any, default: str, effort: str = "auto", **kwargs: Any) -> FakeModel:
+        seen.append((model, effort))
+        return FakeModel(events=text_response_events("child report"))
+
+    monkeypatch.setattr(harness_agent, "resolve_model", resolve)
+    config = Config(values={**OUTSIDE, "STRANDLY_MODEL": "bedrock/x", "STRANDLY_EFFORT": "low"})
+    build = make_builder(config, RuntimeContext(cwd=str(tmp_path)), NotASandboxLocalEnvironment())
+    build(AgentSpec(model="outside"))
+    build(AgentSpec())
+    assert seen == [("bedrock/global.openai.gpt-5.6-sol", "high"), ("bedrock/x", "low")]
 
 
 def test_child_scope_is_enforced_at_construction(tmp_path, child_model):

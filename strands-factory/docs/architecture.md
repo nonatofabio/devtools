@@ -109,5 +109,8 @@ Subagents pick a tier through the `subagent` tool:
 | `default` | The top agent's model and effort |
 | `fast` | Claude Haiku 5.5, thinking off |
 | `advanced` | Claude Fable 5.2, effort max |
+| `outside` | The model in `STRANDLY_MODEL_OUTSIDE` at the effort in `STRANDLY_EFFORT_OUTSIDE` (default `auto`). Only when the model is set |
 
-The `web_fetch` summarizer runs on Claude Haiku 5.5. The source of truth is `EFFORT_DEFAULT`, `MODEL_TIERS` and `WEB_FETCH_MODEL` in `harness/src/strandly/core/constants.py`, and the harness's `DEFAULT_MODEL`.
+The `outside` tier is for independent review passes, where a model agreeing with itself is the risk. Point it at a model from another family than the top agent's. Strands Factory does not check the family. Set `STRANDLY_MODEL_OUTSIDE` in the config secret or the environment, like `STRANDLY_MODEL`. Without it, the `subagent` tool offers no `outside` tier and refuses a call that names one. The harness model resolution that builds `STRANDLY_MODEL` checks the tier's model and effort before each call on the tier. A string or effort it refuses ends that call with the harness's reason, and no subagent starts. An example, not a recommendation: `bedrock/global.openai.gpt-5.6-sol` at `high` runs OpenAI's GPT-5.6 Sol on Converse through a [global inference profile](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-sol.html). The [model grants](deploy.md#configure-integrations) say what the runtime role allows.
+
+The `web_fetch` summarizer runs on Claude Haiku 5.5. The source of truth is `EFFORT_DEFAULT`, `MODEL_TIERS`, `MODEL_TIER_OUTSIDE` and `WEB_FETCH_MODEL` in `harness/src/strandly/core/constants.py`, and the harness's `DEFAULT_MODEL`.
