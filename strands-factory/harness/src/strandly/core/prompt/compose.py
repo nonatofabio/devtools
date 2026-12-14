@@ -1,9 +1,10 @@
 """Strandly's part of the system prompt, passed to the harness as ``instructions``.
 
-The harness puts its contract first; this adds ``global_prompt.md``, the deployment and GitHub
-identity sections, capability blocks for exactly the tools the agent has, the ephemeral-sandbox
-rules, the person a portal/CLI/ACP run is for, then an optional role (a subagent's
-``system_prompt``). Per-turn runtime context is injected into messages, not here.
+The harness puts its contract first; this adds the persona (``persona.md`` unless the profile
+names one), the house rules in ``global_prompt.md``, the deployment and GitHub identity sections,
+capability blocks for exactly the tools the agent has, the ephemeral-sandbox rules, the person a
+portal/CLI/ACP run is for, then an optional role (a subagent's ``system_prompt``). Per-turn
+runtime context is injected into messages, not here.
 """
 
 from __future__ import annotations
@@ -11,7 +12,10 @@ from __future__ import annotations
 from collections.abc import Iterable
 from pathlib import Path
 
+from strandly.extensions import load_extension
+
 _GLOBAL_PROMPT_PATH = Path(__file__).resolve().parent / "global_prompt.md"
+_PERSONA_PATH = Path(__file__).resolve().parent / "persona.md"
 
 # The background-work block is the one entry whose text is a TEMPLATE: it names the tools that are
 # actually background-selectable this turn (``build_agent`` passes them), because "never describe a
@@ -313,8 +317,18 @@ _GITHUB_IDENTITY_TEMPLATE = (
 
 
 def global_prompt() -> str:
-    """The shared global prompt prepended to every agent + subagent."""
+    """The shared house rules, after the persona, for every agent + subagent."""
     return _GLOBAL_PROMPT_PATH.read_text().strip()
+
+
+def persona_text(reference: str = "") -> str:
+    """The persona: ``persona.md``, or the text a profile's ``persona`` callable returns."""
+    if not reference:
+        return _PERSONA_PATH.read_text().strip()
+    text = load_extension(reference)()
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(f"Configured persona {reference!r} must return nonempty text")
+    return text.strip()
 
 
 def _capabilities_section(
@@ -365,6 +379,7 @@ def compose(
     slack_reply: bool = True,
     slack_home_channel: str | None = None,
     person: str | None = None,
+    persona: str = "",
 ) -> str:
     """Compose the ``instructions`` block.
 
@@ -379,8 +394,9 @@ def compose(
         slack_reply: Whether this run came from Slack (has a reply target).
         slack_home_channel: The team's Slack home channel id, when configured.
         person: The one-line introduction of the person a portal/CLI/ACP run is for, if any.
+        persona: The profile's ``persona`` reference (``module:callable``); empty keeps ``persona.md``.
     """
-    parts = [global_prompt()]
+    parts = [persona_text(persona), global_prompt()]
     if display_name != "Strandly":
         parts.append(f"## Deployment identity\nYour display name is {display_name}.")
     if aws_test_scope:

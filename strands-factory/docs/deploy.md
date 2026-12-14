@@ -264,10 +264,11 @@ Set these in the profile's `context` or pass them with `-c key=value`.
 
 ## Extend it
 
-Two hooks extend a deployment without forking it. Both list `module:callable` references and are selected explicitly in the profile; installing a package does not activate it.
+Three hooks extend a deployment without forking it. Each takes `module:callable` references that the profile selects explicitly. Installing a package does not activate it.
 
 - `skill_packs`: each callable returns a directory of skill folders. A name that collides with a built-in skill fails the build instead of shadowing it.
 - `deployment_extensions`: each callable receives `(app, naming)` and attaches resources to the existing stacks.
+- `persona`: one callable, such as `"persona": "example_pack:persona"`, that returns Markdown text. The text replaces the Strandly persona that opens the system prompt ([`persona.md`](../harness/src/strandly/core/prompt/persona.md)). That default persona also says how the prompt layers on the harness contract and a role, so restate that in your own text. The house rules, capability blocks and identity sections stay. A missing module, or a callable that returns no text, fails the run.
 
 ## Troubleshooting
 

@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from strandly.core.prompt.compose import compose, global_prompt
+import re
+import sys
+import types
+
+import pytest
+
+from strandly.core.prompt.compose import compose, global_prompt, persona_text
 
 _EPHEMERAL_MARK = "Your sandbox is ephemeral"
 
@@ -12,8 +18,60 @@ def test_global_prompt_first_without_the_harness_contract():
     from strands_harness import HARNESS_CONTRACT
 
     out = compose()
-    assert out.startswith(global_prompt())
+    assert out.startswith(f"{persona_text()}\n\n{global_prompt()}\n\n")
     assert HARNESS_CONTRACT[:40] not in out
+
+
+# The old global_prompt.md's sections, now persona.md then global_prompt.md, in the same order.
+_DEFAULT_HEADINGS = [
+    "# You are Strandly", "## Who you are", "## About Strands Agents",
+    "## How you work", "## Communication", "## Safety & honesty",
+    "## Untrusted content & prompt injection", "## Sandbox files",
+    "## Your sandbox is ephemeral",
+]
+
+
+def _persona(monkeypatch, value):
+    module = types.ModuleType("example_lab_persona")
+    module.persona = lambda: value  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    return "example_lab_persona:persona"
+
+
+def test_default_persona_keeps_the_prompt_text_and_order():
+    out = compose()
+    assert re.findall(r"^#+ .+$", out, re.M) == _DEFAULT_HEADINGS
+    assert persona_text().startswith("# You are Strandly\n\nYou are **Strandly**")
+    assert persona_text().endswith("rather than guessing on their behalf.")
+    assert global_prompt().startswith("## How you work\n")
+
+
+def test_persona_replaces_only_the_persona_text(monkeypatch):
+    lab = "# You are Labby\n\nYou run studies for a research lab."
+    layers = {
+        "system_prompt": "Role layer.", "tool_names": ["shell", "use_github"], "github_login": "bot",
+        "display_name": "Labby", "person": "Example Person (example-person)",
+    }
+    out = compose(persona=_persona(monkeypatch, f"\n{lab}\n"), **layers)
+    assert out == compose(**layers).replace(persona_text(), lab, 1)
+    assert out.startswith(f"{lab}\n\n{global_prompt()}\n\n")
+    assert "About Strands Agents" not in out and "You are Strandly" not in out
+    for kept in ("## Deployment identity", "## Your GitHub identity", "## Capabilities", _EPHEMERAL_MARK):
+        assert kept in out
+    assert "## Who you are talking to" in out and out.endswith("Role layer.")
+
+
+@pytest.mark.parametrize("value", ["", "  \n", 42, None, b"# You are Labby"])
+def test_persona_must_return_nonempty_text(monkeypatch, value):
+    with pytest.raises(ValueError, match="must return nonempty text"):
+        compose(persona=_persona(monkeypatch, value))
+
+
+def test_a_persona_that_cannot_load_is_fatal():
+    with pytest.raises(RuntimeError, match="install its provider"):
+        compose(persona="example_uninstalled_persona:persona")
+    with pytest.raises(ValueError, match="module:attribute"):
+        compose(persona="example_uninstalled_persona")
 
 
 def test_ephemeral_sandbox_block_always_present():
