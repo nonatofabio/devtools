@@ -2,10 +2,11 @@
 
 The SDK owns the schema, the child lifecycle, interrupt and cancel propagation and the depth
 budget. Strandly builds each child through ``core.agent.assemble_agent`` at ``depth + 1`` with
-read-only memory, the parent's sandbox and started MCP clients, and a tier from ``MODEL_TIERS``. A
-skill's role files are harness presets (``agent_type``); a role's ``allowed-tools:`` frontmatter
-scopes the child when ``tools`` is omitted. Calls are validated first: unknown tools or tiers are
-errors, and so is role-file content pasted into ``instructions``.
+read-only memory, the parent's sandbox and started MCP clients, and a tier from ``MODEL_TIERS``
+(plus ``outside`` when ``STRANDLY_MODEL_OUTSIDE`` is set). A skill's role files are harness
+presets (``agent_type``); a role's ``allowed-tools:`` frontmatter scopes the child when ``tools``
+is omitted. Calls are validated first: unknown tools or tiers are errors, and so is role-file
+content pasted into ``instructions``.
 A call is a background task: the SDK links the child to the task's own cancel signal, so a turn's
 cancel (a newer message) leaves it running and only cancelling the task (Stop) stops it.
 """
@@ -19,13 +20,14 @@ import re
 import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from strands.tools.tools import AgentTool
 from strands.types._events import ToolInterruptEvent, ToolResultEvent, ToolStreamEvent
 
 from strandly.core.constants import (
     MODEL_TIER_DEFAULT,
+    MODEL_TIER_OUTSIDE,
     MODEL_TIERS,
     SUBAGENT_MAX_DEPTH,
     SUBAGENT_SCOPABLE_TOOLS,
@@ -59,6 +61,10 @@ _TIER_DESCRIPTIONS: dict[str, str] = {
         "Fable 5.2 at max effort: passes where the quality of thought is the deliverable "
         "(adversarial testing, API bar-raising, subtle-correctness hunts, gnarly debugging). "
         "Thinks longer and costs more every turn."
+    ),
+    MODEL_TIER_OUTSIDE: (
+        "A model from another family than yours: independent review passes, where agreement "
+        "with yourself is the risk."
     ),
 }
 
@@ -175,24 +181,43 @@ def _scope(requested: frozenset[str], source: str, offered: frozenset[str]) -> l
     return granted
 
 
+def _tiers(config: Config) -> Mapping[str, tuple[str | None, str | None]]:
+    """``MODEL_TIERS``, plus the ``outside`` tier when ``STRANDLY_MODEL_OUTSIDE`` is set."""
+    outside = config.model_outside
+    return MODEL_TIERS if outside is None else {**MODEL_TIERS, MODEL_TIER_OUTSIDE: outside}
+
+
 def prepare_input(
-    raw: dict[str, Any], offered: frozenset[str], roles: Mapping[str, Preset] | None = None
+    raw: dict[str, Any],
+    offered: frozenset[str],
+    roles: Mapping[str, Preset] | None = None,
+    tiers: Mapping[str, tuple[str | None, str | None]] = MODEL_TIERS,
 ) -> dict[str, Any]:
     """Validate a call's input and rewrite it into what the harness tool should resolve.
 
-    The model tier must be a ``MODEL_TIERS`` key, and ``instructions`` must not be a pasted role
-    file. The scope (``tools``, else the ``agent_type`` role's ``allowed-tools:``) is checked
-    against the offered names. Only an omitted scope removes ``tools``, which the builder reads as
-    the full set; an empty scope is an error.
+    The model tier must be a ``tiers`` key, the ``outside`` tier's model must pass the harness
+    model resolution, and ``instructions`` must not be a pasted role file. The scope (``tools``,
+    else the ``agent_type`` role's ``allowed-tools:``) is checked against the offered names. Only
+    an omitted scope removes ``tools``, which the builder reads as the full set; an empty scope is
+    an error.
     """
     prepared = dict(raw)
     model = prepared.pop("model", None)
     if model:
-        if model not in MODEL_TIERS:
+        if model not in tiers:
             raise ValueError(
-                f"unknown model tier {model!r}. Pass one of {', '.join(sorted(MODEL_TIERS))}, or "
+                f"unknown model tier {model!r}. Pass one of {', '.join(sorted(tiers))}, or "
                 "omit `model` for the default; arbitrary model ids are not accepted."
             )
+        if model == MODEL_TIER_OUTSIDE:
+            from strandly.core.agent import check_model
+
+            try:
+                check_model(*cast("tuple[str, str]", tiers[model]))
+            except (ValueError, TypeError, ImportError) as exc:
+                raise ValueError(
+                    f"the `outside` tier's model cannot be built ({exc}). Use another tier."
+                ) from exc
         prepared["model"] = model
     instructions = prepared.pop("instructions", None)
     if isinstance(instructions, str) and instructions.strip():
@@ -229,11 +254,18 @@ def prepare_input(
 class _StrandlySubagentTool(AgentTool):
     """The SDK tool behind input validation, with child stream events dropped."""
 
-    def __init__(self, inner: AgentTool, offered: frozenset[str], roles: Mapping[str, Preset]) -> None:
+    def __init__(
+        self,
+        inner: AgentTool,
+        offered: frozenset[str],
+        roles: Mapping[str, Preset],
+        tiers: Mapping[str, tuple[str | None, str | None]],
+    ) -> None:
         super().__init__()
         self._inner = inner
         self._offered = offered
         self._roles = roles
+        self._tiers = tiers
 
     @property
     def tool_name(self) -> str:
@@ -252,7 +284,9 @@ class _StrandlySubagentTool(AgentTool):
     ) -> ToolGenerator:
         tool_use_id = tool_use["toolUseId"]
         try:
-            prepared = prepare_input(dict(tool_use.get("input") or {}), self._offered, self._roles)
+            prepared = prepare_input(
+                dict(tool_use.get("input") or {}), self._offered, self._roles, self._tiers
+            )
         except ValueError as exc:
             logger.info("subagent not started: tool_use_id=%s: %s", tool_use_id, exc)
             yield _error(tool_use_id, str(exc))
@@ -338,12 +372,13 @@ def make_builder(
     """The SDK ``AgentBuilder``: a child at ``depth + 1`` sharing ``sandbox`` and
     ``mcp_clients``, isolated from the parent's session."""
     offered = offered_tools(allowed_tools)
+    tiers = _tiers(config)
 
     def builder(spec: AgentSpec) -> Any:
         from strandly.core.agent import assemble_agent
 
         tier = spec.model if isinstance(spec.model, str) and spec.model else MODEL_TIER_DEFAULT
-        model, effort = MODEL_TIERS[tier]
+        model, effort = tiers[tier]
         tools = spec.tools
         if tools is None or (allowed_tools is None and offered <= set(tools)):
             scope = None
@@ -400,6 +435,7 @@ def make_subagent_tool(
     from strands.vended_tools.subagent import make_subagent
 
     offered = offered_tools(allowed_tools)
+    tiers = _tiers(config)
     presets = {DEFAULT_ROLE: Preset(description=_DEFAULT_ROLE_DESCRIPTION), **(roles or {})}
     inner = make_subagent(
         name=SUBAGENT_TOOL_NAME,
@@ -413,7 +449,7 @@ def make_subagent_tool(
         ),
         instructions=Open(),
         tools=Choice(sorted(offered), multiple=True) if offered else Fixed([]),
-        model=Choice([Option(name, description=desc) for name, desc in _TIER_DESCRIPTIONS.items()]),
+        model=Choice([Option(name, description=_TIER_DESCRIPTIONS[name]) for name in tiers]),
         context=Fixed("none"),
         presets=presets,
         default_preset=DEFAULT_ROLE,
@@ -425,7 +461,7 @@ def make_subagent_tool(
     properties["instructions"]["description"] = _INSTRUCTIONS_DESCRIPTION
     if properties.get("tools", {}).get("type") == "array":
         properties["tools"]["minItems"] = 1
-    return _StrandlySubagentTool(inner, offered, presets)
+    return _StrandlySubagentTool(inner, offered, presets, tiers)
 
 
 __all__ = [

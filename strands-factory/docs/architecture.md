@@ -9,9 +9,9 @@ This page explains how Strands Factory is built and why: the two runtimes, the p
 
 ## One agent, many surfaces
 
-Strands Factory builds one Strands agent per deployment. Strandly, the Strands team's agent, is one such deployment. Every surface (portal, CLI, ACP, MCP, Slack, GitHub, schedules) ends up in the same agent factory, `core.agent.assemble_agent`, which wraps `strands_harness.create_harness`. The model, tools, plugins, prompt, and context strategy are constants in code, not options.
+Strands Factory builds one Strands agent per deployment. Strandly, the Strands team's agent, is one such deployment. Every surface (portal, CLI, ACP, MCP, Slack, GitHub, schedules) ends up in the same agent factory, `core.agent.assemble_agent`, which wraps `strands_harness.create_harness`. The model, tools, plugins, prompt, and context strategy are constants in code, not options. One exception is the persona that opens the prompt. A profile's `persona` callable can replace it ([Extend it](deploy.md#extend-it)). The house rules and the other prompt layers stay in code.
 
-We chose that over a configuration schema because a maintainer agent's behavior should be reviewable in one place. The cost is flexibility: to change what the agent does, you change code. Deployments differ only in identity (who it is, where it writes, who may call it) and in which integrations have credentials. A feature turns on when its credential is present, and the same code runs locally with fallbacks: a local shell instead of the sandbox runtime, files instead of S3.
+We chose that over a configuration schema because a maintainer agent's behavior should be reviewable in one place. The cost is flexibility: to change what the agent does, you change code. Deployments differ only in identity (who it is, where it writes, who may call it), in the operator-selected profile hooks, and in which integrations have credentials. A feature turns on when its credential is present, and the same code runs locally with fallbacks: a local shell instead of the sandbox runtime, files instead of S3.
 
 ## System overview
 
@@ -44,10 +44,12 @@ Every surface follows the same path. Surfaces differ only in how the ingress aut
 
 1. The ingress authorizes the caller. The poller skips mentions outside the managed repositories, then checks the people directory, then org membership; either grants access and every error denies. Slack admits an enabled directory row, or any member of an allow-listed channel; a directory read error denies. The portal API checks the Cognito JWT.
 2. The ingress invokes the agent runtime with a session id derived from the source: one per GitHub item, one per Slack thread, the chosen session for portal and CLI, and the job's session mode for schedules. The session snapshot, context stash, Memory transcript, agent runtime session, and sandbox session all derive from that id; the sandbox session id is a digest of it.
-3. The agent loads the session snapshot, composes the prompt (global prompt, the capability blocks for the tools that registered, an optional role), and runs. Plugins add per-turn context, serve skills, and run a goal check that can send the agent back for another pass.
+3. The agent loads the session snapshot, composes the prompt (the persona, the house rules, the capability blocks for the tools that registered, an optional role), and runs. Plugins add per-turn context, serve skills, and run a goal check that can send the agent back for another pass.
 4. Tool calls that touch files or run commands go to the sandbox. On first use in a session, the agent wakes the sandbox and pushes every skill folder into the workspace.
 5. GitHub writes go through `use_github`, which checks the target owner against the managed repositories and throttles mutations. Slack replies go through `use_slack`, which exists only in Slack-triggered runs.
 6. The run's start and end land in the run ledger. The portal and CLI read sessions from there.
+
+The goal check in step 3 is a critic that uses the agent's own tools and sandbox. The critic never gets `run_job`, so grading cannot start a training job. It answers PASS, RETRY, or BYPASS, and RETRY sends the agent back with feedback. BYPASS accepts a question, a summary, or a proposal without grading it. A skill folder can ship a `GOALS.md` with acceptance criteria. When a skill used in the request has one, the critic grades the work against it and answers only PASS or RETRY. If the critic cannot read the goals, it still grades. If the critic fails or returns no verdict while goals are active, the attempt is not accepted. The agent goes back to check each goal itself and state its evidence, up to the attempt limit.
 
 A GitHub item's session id is `gh-<owner>-<repo>-<h8>-<kind>-<number>`, lowercased, where `h8` is the first 8 hex characters of the SHA-256 of the lowercased `owner/repo`. The digest keeps repositories whose names hyphenate alike, such as `acme/labs-tool` and `acme-labs/tool`, in separate sessions. An item whose session predates `h8` starts a fresh session.
 
@@ -109,5 +111,8 @@ Subagents pick a tier through the `subagent` tool:
 | `default` | The top agent's model and effort |
 | `fast` | Claude Haiku 5.5, thinking off |
 | `advanced` | Claude Fable 5.2, effort max |
+| `outside` | The model in `STRANDLY_MODEL_OUTSIDE` at the effort in `STRANDLY_EFFORT_OUTSIDE` (default `auto`). Only when the model is set |
 
-The `web_fetch` summarizer runs on Claude Haiku 5.5. The source of truth is `EFFORT_DEFAULT`, `MODEL_TIERS` and `WEB_FETCH_MODEL` in `harness/src/strandly/core/constants.py`, and the harness's `DEFAULT_MODEL`.
+The `outside` tier is for independent review passes, where a model agreeing with itself is the risk. Point it at a model from another family than the top agent's. Strands Factory does not check the family. Set `STRANDLY_MODEL_OUTSIDE` in the config secret or the environment, like `STRANDLY_MODEL`. Without it, the `subagent` tool offers no `outside` tier and refuses a call that names one. The harness model resolution that builds `STRANDLY_MODEL` checks the tier's model and effort before each call on the tier. A string or effort it refuses ends that call with the harness's reason, and no subagent starts. An example, not a recommendation: `bedrock/global.openai.gpt-5.6-sol` at `high` runs OpenAI's GPT-5.6 Sol on Converse through a [global inference profile](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-sol.html). The [model grants](deploy.md#configure-integrations) say what the runtime role allows.
+
+The `web_fetch` summarizer runs on Claude Haiku 5.5. The source of truth is `EFFORT_DEFAULT`, `MODEL_TIERS`, `MODEL_TIER_OUTSIDE` and `WEB_FETCH_MODEL` in `harness/src/strandly/core/constants.py`, and the harness's `DEFAULT_MODEL`.

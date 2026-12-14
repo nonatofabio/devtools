@@ -71,6 +71,25 @@ def test_deployment_does_not_infer_missing_coordinates():
         Deployment("example", "dev", "111111111111", "us-west-2", {})
 
 
+def test_profile_persona_reaches_the_runtime_config(tmp_path):
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps({**profile_data(), "persona": "example_lab.prompt:persona"}))
+    assert Profile.load(path).runtime_values()["STRANDLY_PERSONA"] == "example_lab.prompt:persona"
+    assert Config({"STRANDLY_PROFILE": str(path)}).get("STRANDLY_PERSONA") == "example_lab.prompt:persona"
+    assert Profile().runtime_values()["STRANDLY_PERSONA"] == ""
+
+
+@pytest.mark.parametrize("value", [
+    "", None, 42, ["example_lab:persona"], "example_lab", "example_lab:", ":persona",
+    "example_lab:persona:extra", " example_lab:persona",
+])
+def test_profile_persona_must_be_one_module_callable_reference(tmp_path, value):
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps({"persona": value}))
+    with pytest.raises(ValueError, match="persona must be one module:callable reference"):
+        Profile.load(path)
+
+
 def test_configured_missing_provider_is_fatal(tmp_path):
     with pytest.raises(RuntimeError, match="install its provider"):
         load_extension("example_uninstalled_addon:skills")

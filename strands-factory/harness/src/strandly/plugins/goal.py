@@ -5,7 +5,8 @@ the actor with feedback, up to ``max_attempts``. The SDK's judge has no tools, s
 validator that builds a critic with the actor's tools and sandbox (so claims are checked, not
 trusted), the actor's system prompt (head-truncated) and the transcript. Its verdict is BYPASS
 (questions and research, whose answer is the deliverable), PASS or RETRY, and the ``GOALS.md`` of
-every skill used this request becomes its acceptance criteria.
+every skill used this request becomes its acceptance criteria. With such criteria (or when they
+cannot be read) the critic grades: PASS or RETRY only, and a critic that cannot grade does not accept.
 """
 
 from __future__ import annotations
@@ -118,6 +119,21 @@ class CriticEvaluation(BaseModel):
     )
 
 
+# Tools that start paid or irreversible work; the critic checks claims and never gets them.
+CRITIC_EXCLUDED_TOOLS = frozenset({"run_job"})
+
+
+class GradedCriticEvaluation(CriticEvaluation):
+    """The verdict when an engaged skill ships a GOALS.md: graded, never bypassed."""
+
+    verdict: Literal["PASS", "RETRY"] = Field(
+        description=(
+            "PASS if the actor met the goal and every active skill goal. RETRY if there are "
+            "concrete, objective gaps."
+        )
+    )
+
+
 CRITIC_SYSTEM_PROMPT = """\
 You are a Critic evaluating an Actor agent's work against a stated goal. You are strict, impartial,
 and concrete. You decide whether the actor satisfied the goal — nothing more.
@@ -155,6 +171,29 @@ Return ONLY the CriticEvaluation structured output.
   enough to correct in one more attempt.
 - For BYPASS/PASS, `feedback` is null.
 """
+
+# Graded mode: the same prompt without rule 1 (BYPASS), and a verdict section for the strict model.
+GRADED_CRITIC_SYSTEM_PROMPT = (
+    CRITIC_SYSTEM_PROMPT[: CRITIC_SYSTEM_PROMPT.index("## 1. BYPASS")]
+    + CRITIC_SYSTEM_PROMPT[
+        CRITIC_SYSTEM_PROMPT.index("## 2. Verify") : CRITIC_SYSTEM_PROMPT.index("## Verdict")
+    ].replace("## 2.", "## 1.", 1)
+    + """\
+## Verdict
+Return ONLY the GradedCriticEvaluation structured output. Its verdict is PASS or RETRY: an active
+skill ships acceptance criteria, so the work is always graded.
+- RETRY only for concrete, objective failures (not style nits). If genuinely torn between PASS and
+  RETRY, PASS — don't create busywork.
+- For RETRY, `feedback` must name the specific unmet requirement and the concrete fix, actionable
+  enough to correct in one more attempt.
+- For PASS, `feedback` is null.
+"""
+)
+
+_UNGRADED_FEEDBACK = (
+    "The goal check could not grade this attempt ({reason}). Verify each active skill goal yourself "
+    "with tools, fix what fails, and state the evidence for each goal in your reply."
+)
 
 _RETRY_TEMPLATE = (
     "A critic reviewed your work against the goal and found it not yet met.\n\n"
@@ -196,25 +235,36 @@ def skill_goals_budget(active: int) -> int:
     return max(1000, CRITIC_SYSTEM_PROMPT_BUDGET // max(1, active))
 
 
-def _active_skill_goals_section(agent: Agent) -> str:
-    """Render a critic-facing "## Active skill goals" section from the engaged skills' GOALS.md.
-
-    The skills are those activated during this request (``skills.goals.engaged_skill_goals``).
-    Returns an empty string when none of them ships goals (prompt unchanged then).
-    """
+def _engaged_goals(agent: Agent) -> dict[str, str] | None:
+    """The GOALS.md of each skill engaged this request, or ``None`` when the lookup failed."""
     try:
         from strandly.skills.goals import engaged_skill_goals
 
-        goals = engaged_skill_goals(agent)
-    except Exception:  # noqa: BLE001 — goals are an enhancement; never break the critic over them
-        return ""
+        return engaged_skill_goals(agent)
+    except Exception:  # noqa: BLE001 — fail closed: the caller grades as if goals were engaged
+        logger.warning("goal loop: engaged skill goals could not be read; grading", exc_info=True)
+        return None
+
+
+def _active_skill_goals_section(goals: dict[str, str] | None) -> str:
+    """Render a critic-facing "## Active skill goals" section from the engaged skills' GOALS.md.
+
+    Returns an empty string when no engaged skill ships goals (prompt unchanged then).
+    """
+    if goals is None:
+        return (
+            "## Active skill goals\n"
+            "The engaged skills' goals could not be loaded. Grade against the goal and the "
+            "procedure of each skill visible in the transcript."
+        )
     if not goals:
         return ""
     blocks = [
         "## Active skill goals (explicit acceptance criteria you MUST verify)",
         "Each active skill below shipped a GOALS.md naming exactly what to check. These are "
-        "first-class requirements for this turn: a goal left unmet is grounds for RETRY (unless the "
-        "whole task is non-verifiable per rule 1).",
+        "first-class requirements for this turn: a goal left unmet is grounds for RETRY. A skill "
+        "with acceptance criteria was engaged, so grade the work even if it is a summary or a "
+        "proposal.",
     ]
     budget = skill_goals_budget(len(goals))
     for name, text in goals.items():
@@ -230,7 +280,7 @@ def _active_skill_goals_section(agent: Agent) -> str:
     return "\n\n".join(blocks)
 
 
-def _build_critic_prompt(goal: str, agent: Agent) -> str:
+def _build_critic_prompt(goal: str, agent: Agent, goals: dict[str, str] | None) -> str:
     """Assemble the critic's input: goal + actor's contract/skills + active skill goals + transcript."""
     from strands.vended_plugins.goal.judge import build_judge_prompt
 
@@ -243,7 +293,7 @@ def _build_critic_prompt(goal: str, agent: Agent) -> str:
         "## Actor's system prompt (its contract and the available-skills listing)\n"
         f"{contract}",
     ]
-    goals_section = _active_skill_goals_section(agent)
+    goals_section = _active_skill_goals_section(goals)
     if goals_section:
         parts.append(goals_section)
     return "\n\n".join(parts)
@@ -295,24 +345,44 @@ def _make_critic_validator(goal: str) -> Any:
             logger.info("goal loop: background results are still due; grading the turn they continue")
             return ValidationOutcome(passed=True)
 
+        # Engaged skill goals (or a failed lookup) put the critic in graded mode: no BYPASS in the
+        # schema or the prompt, and a critic that cannot grade does not accept.
+        goals = _engaged_goals(agent)
+        graded = goals is None or bool(goals)
+        verdict_model = GradedCriticEvaluation if graded else CriticEvaluation
         try:
             # Critic: same model + the actor's tools + the actor's sandbox, fresh memory, no
             # plugins (a critic doesn't get its own critic), structured verdict.
             critic = _Agent(
                 model=agent.model,
-                system_prompt=CRITIC_SYSTEM_PROMPT,
-                tools=list(agent.tool_registry.registry.values()),
+                system_prompt=GRADED_CRITIC_SYSTEM_PROMPT if graded else CRITIC_SYSTEM_PROMPT,
+                tools=[
+                    tool
+                    for name, tool in agent.tool_registry.registry.items()
+                    if name not in CRITIC_EXCLUDED_TOOLS
+                ],
                 sandbox=agent.sandbox,
                 callback_handler=None,
-                structured_output_model=CriticEvaluation,
+                structured_output_model=verdict_model,
             )
-            result = await critic.invoke_async(_build_critic_prompt(goal, agent))
-        except Exception as e:  # noqa: BLE001 — critic infra failure: don't trap the actor, accept
+            result = await critic.invoke_async(_build_critic_prompt(goal, agent, goals))
+        except Exception as e:  # noqa: BLE001 — critic infra failure: accept unless goals are active
+            if graded:
+                logger.warning("critic failed (%s); skill goals are active, not accepting", e, exc_info=True)
+                return ValidationOutcome(
+                    passed=False, feedback=_UNGRADED_FEEDBACK.format(reason="the critic failed")
+                )
             logger.warning("critic failed (%s); accepting the actor's work", e, exc_info=True)
             return ValidationOutcome(passed=True)
 
         verdict = result.structured_output
-        if not isinstance(verdict, CriticEvaluation):
+        if not isinstance(verdict, verdict_model):
+            if graded:
+                logger.warning("critic produced no valid verdict; skill goals are active, not accepting")
+                return ValidationOutcome(
+                    passed=False,
+                    feedback=_UNGRADED_FEEDBACK.format(reason="the critic returned no valid verdict"),
+                )
             logger.warning("critic produced no structured verdict; accepting")
             return ValidationOutcome(passed=True)
 
