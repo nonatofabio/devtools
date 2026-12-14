@@ -51,6 +51,16 @@ SESSION_BUCKET = "STRANDLY_SESSION_BUCKET"
 # job-name prefix, and optional comma-separated language codes. No prefix ⇒ no transcription.
 TRANSCRIBE_JOB_PREFIX = "STRANDLY_TRANSCRIBE_JOB_PREFIX"
 TRANSCRIBE_LANGUAGES = "STRANDLY_TRANSCRIBE_LANGUAGES"
+# The deployment's ManagedBy tag value (``{name}-{env}``), set from the profile's deployment.
+MANAGED_BY_VALUE = "STRANDLY_TEST_MANAGED_BY_VALUE"
+# Research jobs (tools/run_job.py): the SageMaker job role, evidence bucket and training image turn
+# the tool on; the instance allow-list and caps have safe defaults. See docs/research-jobs.md.
+JOB_ROLE_ARN = "STRANDLY_JOB_ROLE_ARN"
+JOB_BUCKET = "STRANDLY_JOB_BUCKET"
+JOB_IMAGE = "STRANDLY_JOB_IMAGE"
+JOB_INSTANCE_TYPES = "STRANDLY_JOB_INSTANCE_TYPES"
+JOB_MAX_RUNTIME_HOURS = "STRANDLY_JOB_MAX_RUNTIME_HOURS"
+JOB_MAX_INSTANCES = "STRANDLY_JOB_MAX_INSTANCES"
 # Owner write allow-list for the `use_github` tool (comma-separated owners). When set and
 # empty (or absent) denies writes. Installation defaults are explicit profile inputs.
 ALLOWED_OWNERS = "STRANDLY_ALLOWED_OWNERS"
@@ -267,7 +277,7 @@ class Config:
     @property
     def aws_test_scope(self) -> str:
         """Non-secret scope hints for skills; these bounds are not a grant of permission."""
-        tag = self.get("STRANDLY_TEST_MANAGED_BY_VALUE")
+        tag = self.get(MANAGED_BY_VALUE)
         prefix = self.get("STRANDLY_TEST_NAME_PREFIX")
         protected = self.get("STRANDLY_PROTECTED_MANAGED_BY_VALUE")
         if not (tag and prefix and protected):

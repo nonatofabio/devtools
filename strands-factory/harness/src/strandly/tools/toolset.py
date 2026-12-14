@@ -3,7 +3,7 @@
 The harness provides ``shell``, ``read``, ``write``, ``edit``, ``web_fetch``,
 ``programmatic_tool_caller`` and, where the model supports it, ``web_search``. This module adds
 ``subagent`` (depth 0 only), ``use_github`` (a GitHub token), ``use_slack`` (a Slack token and a
-Slack-triggered run, or the enabled home channel), ``schedule``, ``notify_team`` and ``set_session_title`` (depth 0, unscoped, when their backends are
+Slack-triggered run, or the enabled home channel), ``schedule``, ``notify_team``, ``run_job`` and ``set_session_title`` (depth 0, unscoped, when their backends are
 configured), ``sessions`` (any depth with a run ledger; send/cancel at depth 0, unscoped, with the
 schedules service), and the MCP tool providers. ``allowed_tools`` narrows the set for a scoped subagent
 (``constants.SUBAGENT_SCOPABLE_TOOLS``); the read-only lookups (MCP, ``web_search``) stay available.
@@ -162,6 +162,14 @@ def build_tools(
                     ledger_table=ledger_table_factory(config) if config.run_ledger_enabled else None,
                 )
             )
+
+        # Research jobs: GitHub approvals decide whether a job may start, so GitHub must be on too.
+        if config.github_enabled:
+            from strandly.tools.run_job import aws_clients, job_settings, make_run_job
+
+            job_config = job_settings(config)
+            if job_config is not None:
+                tools.append(make_run_job(config.github, job_config, aws_clients(config)))
 
         # Session titles: the top agent of a session, where the run ledger (the title store) exists.
         if config.run_ledger_enabled and ctx.session_id:
