@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+import sys
+import types
+
 import pytest
 
 from strandly.core.agent import build_agent
@@ -111,6 +115,22 @@ async def test_subagent_system_prompt_and_no_nested_subagent(fake_model, tmp_pat
     # ...and the global prompt is STILL injected on top of it (every subagent shares it).
     assert "You are Strandly" in agent.system_prompt
     assert "subagent" not in set(agent.tool_names)
+
+
+@pytest.mark.asyncio
+async def test_profile_persona_replaces_the_strandly_persona(fake_model, tmp_path, monkeypatch):
+    module = types.ModuleType("example_lab_persona")
+    module.persona = lambda: "# You are Labby\n\nYou run studies for a research lab."  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps({"persona": "example_lab_persona:persona"}))
+    agent = await build_agent(
+        Config(values={"STRANDLY_PROFILE": str(profile)}), RuntimeContext(cwd=str(tmp_path)), model=fake_model
+    )
+    prompt = str(agent.system_prompt)
+    assert "# You are Labby" in prompt
+    assert "You are Strandly" not in prompt and "About Strands Agents" not in prompt
+    assert "## How you work" in prompt and "## Capabilities" in prompt
 
 
 @pytest.mark.asyncio

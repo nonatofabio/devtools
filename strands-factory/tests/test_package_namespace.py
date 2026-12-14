@@ -22,6 +22,7 @@ def test_prompt_and_skill_resources():
     root = resources.files("strandly")
     assert root.joinpath("py.typed").is_file()
     assert root.joinpath("core/prompt/global_prompt.md").read_text().strip()
+    assert root.joinpath("core/prompt/persona.md").read_text().strip()
     skills = root.joinpath("skills")
     skill_files = [directory.joinpath("SKILL.md") for directory in skills.iterdir()
                    if directory.is_dir() and directory.joinpath("SKILL.md").is_file()]

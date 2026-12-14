@@ -83,6 +83,7 @@ Retention is set in code, not in the profile. Change `SESSION_RETENTION_DAYS`, `
 | Destination | What it receives | When |
 |---|---|---|
 | The model in `STRANDLY_MODEL` | The prompt, the conversation (with audio attachments, when the model accepts audio), and tool output | Every model call |
+| The model in `STRANDLY_MODEL_OUTSIDE` | What any subagent's model receives: Strandly's system prompt with the subagent's role, the task, and the subagent's tool output, `search_memory` results included. Injected on the task: the environment block, the GitHub threads (body, comments, reviews) that the task or the invoke payload names, and up to five matching long-term memories. The memories are the team's, plus the person's own in a Slack DM or a known person's portal, CLI or ACP run. It never gets the parent's conversation | Only when that key is set and the agent runs an `outside` subagent |
 | Anthropic, OpenAI, or Google Vertex AI | Whatever sandbox test code sends them | Only with `sandbox_provider_federation` set ([Direct model providers](operations.md#direct-model-providers)) |
 | Amazon Transcribe in the deployment's Region | Audio attachments | When a turn's model does not accept the attachment's audio format |
 | Amazon Bedrock AgentCore Web Search in the deployment's Region | The search queries the agent writes | When the model runs on Bedrock. The agent runtime calls `InvokeWebSearch` with its execution role; the sandbox has no grant. A model with its own search (OpenAI, Anthropic, Gemini) uses that provider's search instead |

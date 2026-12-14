@@ -84,6 +84,7 @@ class Profile:
     deployment: Deployment | None = None
     skill_packs: tuple[str, ...] = ()
     deployment_extensions: tuple[str, ...] = ()
+    persona: str = ""
     # Trusted CDK composition inputs, not runtime/model-editable options.
     context: dict[str, Any] = field(default_factory=dict)
 
@@ -91,9 +92,12 @@ class Profile:
     def load(cls, path: str | Path) -> Profile:
         raw = json.loads(Path(path).read_text())
         # ``client`` holds the coordinates a generated CLI bakes in; only strandly_cli reads it.
-        unknown = set(raw) - {"identity", "deployment", "skill_packs", "deployment_extensions", "context", "client"}
+        unknown = set(raw) - {"identity", "deployment", "skill_packs", "deployment_extensions", "persona", "context", "client"}
         if unknown:
             raise ValueError(f"Unknown profile fields: {sorted(unknown)}")
+        persona = raw.get("persona", "")
+        if "persona" in raw and not (isinstance(persona, str) and re.fullmatch(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*", persona)):
+            raise ValueError("persona must be one module:callable reference")
         identity = dict(raw.get("identity", {}))
         identity.pop("allowed_authors", None)  # retired: the people directory is the access list
         for key in ("managed_repositories", "allowed_orgs", "github_orgs"):
@@ -106,6 +110,7 @@ class Profile:
             deployment=Deployment(**raw["deployment"]) if "deployment" in raw else None,
             skill_packs=tuple(raw.get("skill_packs", ())),
             deployment_extensions=tuple(raw.get("deployment_extensions", ())),
+            persona=persona,
             context=raw.get("context", {}),
         )
 
@@ -120,6 +125,7 @@ class Profile:
             "STRANDLY_ALLOWED_OWNERS": ",".join(i.managed_repositories),
             "STRANDLY_MENTION_ALLOWED_ORGS": ",".join(i.allowed_orgs),
             "STRANDLY_SKILL_PACKS": ",".join(self.skill_packs),
+            "STRANDLY_PERSONA": self.persona,
         }
         if self.deployment is not None:
             legacy = self.context.get("legacy_scope")
