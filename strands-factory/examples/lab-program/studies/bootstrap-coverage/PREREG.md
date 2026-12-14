@@ -34,8 +34,9 @@ of k / R. `analyze.py` computes this rule and writes it to `verdicts.json`:
 - H1 is `supported` if U < 0.95, `not supported` if L >= 0.95, and `inconclusive` otherwise.
 - With R = 10,000 this means: `supported` if k <= 9,457, `not supported` if k >= 9,543,
   otherwise `inconclusive`.
-- The `primary` job decides. If the `replication` job gives another verdict, RESULTS.md reports
-  both and FINDINGS.md records H1 as `inconclusive`.
+- The `primary` job decides. H1's FINDINGS.md status is the `primary` verdict when the
+  `replication` job gives the same verdict, and `inconclusive` otherwise. The estimate and
+  interval come from `primary`. RESULTS.md reports both jobs' verdicts, estimates and intervals.
 
 Power: the Monte Carlo standard error of k / R is about 0.0022 at a coverage of 0.95. If the true coverage
 is 0.943, the rule returns `supported` with probability about 0.88. At 0.940 it is about 0.99.

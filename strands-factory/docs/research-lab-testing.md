@@ -237,7 +237,7 @@ The steps use the CLI. A GitHub `@mention` of the agent works the same way. List
    ```
 
    Do not push to the branch now. A new commit moves the head, and `run_job` then refuses.
-7. **Jobs.** The review check wakes the conversation within about 15 minutes. Expect one PR comment that starts **Confirmatory jobs**. It names `example-lab-preview-<sha7>-primary` and `example-lab-preview-<sha7>-replication`, the approved SHA, and you as the approver. A jobs check job appears on the Schedules page. Check a job and its tags yourself:
+7. **Jobs.** The review check wakes the conversation within about 15 minutes. Perhaps you approved before the agent armed that check. Then the check's first run fires when it is created, and the agent starts the jobs in that same turn. Expect one PR comment that starts **Confirmatory jobs**. It names `example-lab-preview-<sha7>-primary` and `example-lab-preview-<sha7>-replication`, the approved SHA, and you as the approver. The Schedules page shows a jobs check job. It expires one day and 30 minutes after it was armed: the longest job cap, 30 minutes, plus one day. Check a job and its tags yourself:
 
    ```bash
    JOB=example-lab-preview-<sha7>-primary
@@ -281,8 +281,8 @@ The steps use the CLI. A GitHub `@mention` of the agent works the same way. List
    git diff --name-only <approved-sha> origin/study/bootstrap-coverage
    ```
 
-   Every number in RESULTS.md must equal one in a `verdicts.json` or run file, and must name its job. FINDINGS.md gets one row for H1. Its status is the `primary` verdict when `replication` agrees, else `inconclusive`. The row also holds the estimate, the interval, the evidence URI with the job name, and the PR.
-10. **Review.** The agent runs `research-review` and posts it as a comment review, never an approval. Check with `gh pr view <n> --repo "$ME/lab-program" --json reviews --jq '.reviews[] | [.author.login, .state] | @tsv'`. The agent's review shows `COMMENTED`.
+   The approval still freezes the study after this commit, because the commit changes only these two files. RESULTS.md reports each job's verdict, estimate and interval. Every number in it must equal one in a `verdicts.json` or run file, and must name its job. FINDINGS.md gets one row for H1. Its status is the `primary` verdict when `replication` gives the same verdict, and `inconclusive` otherwise. That is the `study` skill's default rule, and PREREG.md states the same rule. The row's estimate and interval come from `primary`, and its evidence cell names both jobs and the PR.
+10. **Review.** The agent runs `research-review` and posts it as a comment review, never an approval. Check with `gh pr view <n> --repo "$ME/lab-program" --json reviews --jq '.reviews[] | [.author.login, .state] | @tsv'`. The agent's review shows `COMMENTED`. Its `Freeze:` line names the SHA you approved, although the head has moved by the results commit.
 11. **Merge.** The agent asks you to merge, and it never merges. Merge with `gh pr merge <n> --repo "$ME/lab-program" --merge`. The finding is now on the default branch, whatever its verdict.
 
 The two jobs cost at most 1 instance-hour of `ml.m5.large`, because each has a 30-minute cap. Deleting the ResearchJobs stack keeps the evidence bucket.
@@ -296,3 +296,4 @@ The two jobs cost at most 1 instance-hour of `ml.m5.large`, because each has a 3
 | `That job already exists` | Each commit and spec pair runs once. A rerun needs a new commit and a new approval |
 | A job ends `Failed` | Read `FailureReason` and the job's log stream. A fix to the code needs a new commit and a new approval |
 | No wake-up after the approval or the jobs | Check `STRANDLY_SANDBOX_GIT_TOKEN`, your people directory row, and that the Scheduler stack was deployed with `research_jobs` on |
+| `research-review` says `Freeze: not approved` after the results commit | A file other than RESULTS.md and FINDINGS.md changed after the approved commit. That is a deviation, and changed code needs a new approval and new jobs |
