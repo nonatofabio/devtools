@@ -66,6 +66,8 @@ EFFORT = "STRANDLY_EFFORT"
 # Unset model ⇒ no such tier; unset effort ⇒ "auto".
 MODEL_OUTSIDE = "STRANDLY_MODEL_OUTSIDE"
 EFFORT_OUTSIDE = "STRANDLY_EFFORT_OUTSIDE"
+# The profile's ``persona`` (``module:callable``) whose text replaces the default persona.md.
+PERSONA = "STRANDLY_PERSONA"
 # Durable run-ledger: a DynamoDB table that each deployed run is written through to (one row per
 # invocation). Optional; when unset the deployed runtime keeps only its in-memory poll store.
 RUN_LEDGER_TABLE = "STRANDLY_RUN_LEDGER_TABLE"

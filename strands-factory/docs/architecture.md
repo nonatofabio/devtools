@@ -9,9 +9,9 @@ This page explains how Strands Factory is built and why: the two runtimes, the p
 
 ## One agent, many surfaces
 
-Strands Factory builds one Strands agent per deployment. Strandly, the Strands team's agent, is one such deployment. Every surface (portal, CLI, ACP, MCP, Slack, GitHub, schedules) ends up in the same agent factory, `core.agent.assemble_agent`, which wraps `strands_harness.create_harness`. The model, tools, plugins, prompt, and context strategy are constants in code, not options.
+Strands Factory builds one Strands agent per deployment. Strandly, the Strands team's agent, is one such deployment. Every surface (portal, CLI, ACP, MCP, Slack, GitHub, schedules) ends up in the same agent factory, `core.agent.assemble_agent`, which wraps `strands_harness.create_harness`. The model, tools, plugins, prompt, and context strategy are constants in code, not options. One exception is the persona that opens the prompt. A profile's `persona` callable can replace it ([Extend it](deploy.md#extend-it)). The house rules and the other prompt layers stay in code.
 
-We chose that over a configuration schema because a maintainer agent's behavior should be reviewable in one place. The cost is flexibility: to change what the agent does, you change code. Deployments differ only in identity (who it is, where it writes, who may call it) and in which integrations have credentials. A feature turns on when its credential is present, and the same code runs locally with fallbacks: a local shell instead of the sandbox runtime, files instead of S3.
+We chose that over a configuration schema because a maintainer agent's behavior should be reviewable in one place. The cost is flexibility: to change what the agent does, you change code. Deployments differ only in identity (who it is, where it writes, who may call it), in the operator-selected profile hooks, and in which integrations have credentials. A feature turns on when its credential is present, and the same code runs locally with fallbacks: a local shell instead of the sandbox runtime, files instead of S3.
 
 ## System overview
 
@@ -44,7 +44,7 @@ Every surface follows the same path. Surfaces differ only in how the ingress aut
 
 1. The ingress authorizes the caller. The poller skips mentions outside the managed repositories, then checks the people directory, then org membership; either grants access and every error denies. Slack admits an enabled directory row, or any member of an allow-listed channel; a directory read error denies. The portal API checks the Cognito JWT.
 2. The ingress invokes the agent runtime with a session id derived from the source: one per GitHub item, one per Slack thread, the chosen session for portal and CLI, and the job's session mode for schedules. The session snapshot, context stash, Memory transcript, agent runtime session, and sandbox session all derive from that id; the sandbox session id is a digest of it.
-3. The agent loads the session snapshot, composes the prompt (global prompt, the capability blocks for the tools that registered, an optional role), and runs. Plugins add per-turn context, serve skills, and run a goal check that can send the agent back for another pass.
+3. The agent loads the session snapshot, composes the prompt (the persona, the house rules, the capability blocks for the tools that registered, an optional role), and runs. Plugins add per-turn context, serve skills, and run a goal check that can send the agent back for another pass.
 4. Tool calls that touch files or run commands go to the sandbox. On first use in a session, the agent wakes the sandbox and pushes every skill folder into the workspace.
 5. GitHub writes go through `use_github`, which checks the target owner against the managed repositories and throttles mutations. Slack replies go through `use_slack`, which exists only in Slack-triggered runs.
 6. The run's start and end land in the run ledger. The portal and CLI read sessions from there.
