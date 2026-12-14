@@ -9,9 +9,9 @@ This page explains how Strands Factory is built and why: the two runtimes, the p
 
 ## One agent, many surfaces
 
-Strands Factory builds one Strands agent per deployment. Strandly, the Strands team's agent, is one such deployment. Every surface (portal, CLI, ACP, MCP, Slack, GitHub, schedules) ends up in the same agent factory, `core.agent.assemble_agent`, which wraps `strands_harness.create_harness`. The model, tools, plugins, prompt, and context strategy are constants in code, not options.
+Strands Factory builds one Strands agent per deployment. Strandly, the Strands team's agent, is one such deployment. Every surface (portal, CLI, ACP, MCP, Slack, GitHub, schedules) ends up in the same agent factory, `core.agent.assemble_agent`, which wraps `strands_harness.create_harness`. The model, tools, plugins, prompt, and context strategy are constants in code, not options. One exception is the persona that opens the prompt. A profile's `persona` callable can replace it ([Extend it](deploy.md#extend-it)). The house rules and the other prompt layers stay in code.
 
-We chose that over a configuration schema because a maintainer agent's behavior should be reviewable in one place. The cost is flexibility: to change what the agent does, you change code. Deployments differ only in identity (who it is, where it writes, who may call it) and in which integrations have credentials. A feature turns on when its credential is present, and the same code runs locally with fallbacks: a local shell instead of the sandbox runtime, files instead of S3.
+We chose that over a configuration schema because a maintainer agent's behavior should be reviewable in one place. The cost is flexibility: to change what the agent does, you change code. Deployments differ only in identity (who it is, where it writes, who may call it), in the operator-selected profile hooks, and in which integrations have credentials. A feature turns on when its credential is present, and the same code runs locally with fallbacks: a local shell instead of the sandbox runtime, files instead of S3.
 
 ## System overview
 

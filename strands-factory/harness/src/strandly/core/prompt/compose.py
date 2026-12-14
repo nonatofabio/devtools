@@ -325,7 +325,13 @@ def persona_text(reference: str = "") -> str:
     """The persona: ``persona.md``, or the text a profile's ``persona`` callable returns."""
     if not reference:
         return _PERSONA_PATH.read_text().strip()
-    text = load_extension(reference)()
+    provider = load_extension(reference)
+    if not callable(provider):
+        raise ValueError(f"Configured persona {reference!r} is not callable")
+    try:
+        text = provider()
+    except Exception as exc:
+        raise RuntimeError(f"Configured persona {reference!r} failed: {exc!r}") from exc
     if not isinstance(text, str) or not text.strip():
         raise ValueError(f"Configured persona {reference!r} must return nonempty text")
     return text.strip()

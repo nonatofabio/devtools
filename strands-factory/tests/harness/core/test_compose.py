@@ -74,6 +74,27 @@ def test_a_persona_that_cannot_load_is_fatal():
         compose(persona="example_uninstalled_persona")
 
 
+def test_persona_provider_failures_name_the_reference(monkeypatch):
+    def boom():
+        raise RuntimeError()
+
+    def oops():
+        raise KeyError("lab")
+
+    module = types.ModuleType("example_broken_persona")
+    module.text = "# You are Labby"  # type: ignore[attr-defined]
+    module.boom = boom  # type: ignore[attr-defined]
+    module.oops = oops  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    with pytest.raises(ValueError, match=r"'example_broken_persona:text' is not callable"):
+        compose(persona="example_broken_persona:text")
+    with pytest.raises(RuntimeError, match=r"'example_broken_persona:boom' failed: RuntimeError\(\)") as error:
+        compose(persona="example_broken_persona:boom")
+    assert isinstance(error.value.__cause__, RuntimeError)
+    with pytest.raises(RuntimeError, match=r"'example_broken_persona:oops' failed: KeyError\('lab'\)"):
+        compose(persona="example_broken_persona:oops")
+
+
 def test_ephemeral_sandbox_block_always_present():
     out = compose()
     assert _EPHEMERAL_MARK in out
