@@ -35,8 +35,15 @@ PACK_SKILLS = sorted(p.parent for p in research.skills().glob("*/SKILL.md"))
 PACK_ROLES = sorted(research.skills().glob("*/assets/roles/*.md"))
 # Every tool the harness builds for a top-level agent: a SKILL.md's allowed-tools may name these.
 HARNESS_TOOLS = SUBAGENT_SCOPABLE_TOOLS | UNSCOPED_BUILTIN_TOOLS | {SKILLS_TOOL_NAME, SCHEDULE_TOOL_NAME}
-# Judging roles must not edit what they judge.
-NO_WRITE_ROLES = ["research-triage/assessor"]
+# Judging roles must not edit what they judge; evidence roles must not post (the orchestrator does).
+NO_WRITE_ROLES = [
+    "research-triage/assessor",
+    "research-review/methods",
+    "research-review/statistics",
+    "research-review/claims",
+    "lab-brief/gatherer",
+]
+NO_GITHUB_ROLES = ["replicate/replicator", "research-review/reproducibility", "research-review/statistics"]
 _REF = re.compile(r"skills/([a-z0-9_-]+/[A-Za-z0-9_./-]+\.md)")
 
 
@@ -47,7 +54,7 @@ def _role_name(path: Path) -> str:
 def test_the_pack_merges_with_every_builtin_skill_and_shadows_none():
     builtin = {p.parent.name for p in BUILTIN.glob("*/SKILL.md")}
     pack = {p.name for p in PACK_SKILLS}
-    assert pack == {"research-intake", "research-triage"}
+    assert pack == {"research-intake", "research-triage", "replicate", "research-review", "lab-brief"}
     assert not builtin & pack
     assert {p.parent.name for p in MERGED.glob("*/SKILL.md")} == builtin | pack
     assert (MERGED / SHARED_SKILLS_DIR / "work-product-emit.md").is_file()
@@ -104,6 +111,18 @@ def test_role_parses_with_a_scope_subagent_accepts(path):
 @pytest.mark.parametrize("name", NO_WRITE_ROLES)
 def test_judging_roles_cannot_edit(name):
     assert not {"write", "edit"} & set(load_roles(MERGED)[name].tools or ())
+
+
+@pytest.mark.parametrize("name", NO_GITHUB_ROLES)
+def test_evidence_roles_cannot_reach_github(name):
+    assert "use_github" not in set(load_roles(MERGED)[name].tools or ())
+
+
+def test_research_review_routes_one_pass_to_another_model_family():
+    text = (research.skills() / "research-review/SKILL.md").read_text()
+    assert "`outside`" in text and "`advanced`" in text
+    for role in ("methods", "statistics", "reproducibility", "claims"):
+        assert f"`research-review/{role}`" in text
 
 
 def test_prereg_template_carries_a_strict_json_primary_job_spec():

@@ -5,7 +5,7 @@ description: "Run a Strands Factory deployment as an applied-science lab: GitHub
 
 # Research lab
 
-A research lab is a Strands Factory deployment that selects the research skill pack, `strandly.research`. The agent then works as a research colleague for a principal investigator (PI) and their team. It scopes research questions, decides which ones deserve a study, and keeps exploratory work apart from confirmatory evidence. Every surface works as before: the portal, the CLI, Slack, GitHub `@mentions`, and schedules.
+A research lab is a Strands Factory deployment that selects the research skill pack, `strandly.research`. The agent then works as a research colleague for a principal investigator (PI) and their team. It scopes research questions, decides which ones deserve a study, replicates published claims, reviews studies, and writes a research brief. It keeps exploratory work apart from confirmatory evidence. Every surface works as before: the portal, the CLI, Slack, GitHub `@mentions`, and schedules.
 
 ## GitHub is the lab
 
@@ -47,8 +47,13 @@ The pack adds these skills. You ask in plain language, or name a skill to be exp
 |---|---|---|
 | `research-intake` | Turn a research-question issue into a proposal: prior work, data licence, an exploratory feasibility probe, power and cost | One proposal comment on the issue |
 | `research-triage` | Decide whether a question deserves a study: novelty, agenda fit, feasibility, power, cost, data licence, what could embarrass the PI | A verdict (`accept`, `defer`, `redirect`, `reject`, or `escalate`) with the alternative |
+| `replicate` | Check a published number: the authors' artifact as is, then a reimplementation from the paper | One comment: `Replicated`, `Partially replicated`, `Not replicated`, or `Insufficient information` |
+| `research-review` | Review a study PR with methods, statistics, reproducibility, and claims passes | One review, with findings tiered on whether a fix would change a conclusion |
+| `lab-brief` | Summarize merged studies and new papers in the lab's arXiv categories and venues | A brief file and a TL;DR, every item linked |
 
 The built-in skills stay available, so the same deployment can still review code with `code-review` or open a pull request with `implement`. Pack skill names never collide with built-in names. A collision fails the build instead of shadowing a skill.
+
+`research-review` runs its methods pass on the `outside` subagent model tier, a model family other than the default one. When the deployment configures no `outside` tier, that pass runs on `advanced`, and the review says so.
 
 Each pack skill ships a `GOALS.md` with acceptance criteria for the goal-loop critic. For example, research-intake fails its goals when it cites a paper that no tool call returned.
 
@@ -70,7 +75,7 @@ The pack ships in the `strands-factory` wheel, so there is nothing else to insta
 
 The agent runs only as a deployment. From a checkout, after `uv sync --locked --all-extras`, you can check the profile before you deploy.
 
-List the skill catalog the profile selects. The output holds the built-in skills plus `research-intake` and `research-triage`:
+List the skill catalog the profile selects. The output holds the built-in skills plus the five pack skills:
 
 ```bash
 STRANDLY_PROFILE=infra/example-lab-profile.json uv run --no-sync python -c \
