@@ -51,6 +51,10 @@ _VOLUME_GB = 30
 _MAX_ARCHIVE_BYTES = 100 * 2**20
 _MAX_UNPACKED_BYTES = 1024 * 2**20
 _MAX_STUDY_BYTES = 20 * 2**20
+# Every entry costs a header and memory to parse, whatever its size.
+_MAX_MEMBERS = 20_000
+_TAR_BLOCK = 512
+_MAX_TAG_VALUE = 256
 _REVIEW_PAGES = 10
 _MAINTAINER_ROLES = frozenset({"admin", "maintain"})
 _DECISIVE_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
@@ -149,8 +153,22 @@ def aws_clients(config: Config) -> Callable[[str], Any]:
     return client
 
 
-def _approver(repo: str, number: int, sha: str, token: str) -> str:
-    """The first maintainer who approved ``sha``; refuse when a maintainer requests changes."""
+def _open_pr(path: str, allowed: set[str], token: str) -> tuple[str, int, str]:
+    """``(base repository, number, head SHA)`` of an open PR in a managed repository."""
+    pr = _rest_call("GET", path, token)
+    repo, number, sha = pr["base"]["repo"]["full_name"], int(pr["number"]), pr["head"]["sha"]
+    if not _target_allowed(repo, allowed):
+        raise JobRefused(f"{repo} is not a repository this deployment manages.")
+    if pr["state"] != "open":
+        raise JobRefused(f"{repo}#{number} is {pr['state']}; only an open study PR can start a job.")
+    if not (isinstance(sha, str) and _SHA.fullmatch(sha)):
+        raise JobRefused("GitHub returned no head commit for the pull request.")
+    return repo, number, sha
+
+
+def _approver(repo: str, number: int, sha: str, token: str, only: str | None = None) -> str:
+    """The first maintainer who approved ``sha`` (``only`` that login); refuse when a maintainer
+    requests changes."""
     bot = (resolve_self_login(token) or "").lower()
     if not bot:
         raise JobRefused("Cannot read the agent's own GitHub login, so approvals cannot be checked.")
@@ -190,6 +208,7 @@ def _approver(repo: str, number: int, sha: str, token: str) -> str:
         latest[login] = state
         if state == "APPROVED" and review.get("commit_id") == sha and login not in approvers:
             approvers.append(login)
+    approvers = [login for login in approvers if only in (None, login)]
     for login, state in latest.items():
         if state == "CHANGES_REQUESTED" and maintainer(login):
             raise JobRefused(f"Maintainer {login} requested changes; their latest review must not block.")
@@ -216,14 +235,18 @@ def _download(path: str, token: str) -> bytes:
 def _study_files(archive: bytes, study: str) -> dict[str, bytes]:
     """The study directory's files from a GitHub tarball, keyed by path inside the study."""
     prefix = f"{study}/"
-    files: dict[str, bytes] = {}
-    unpacked = study_bytes = 0
+    selected: list[tuple[str, tarfile.TarInfo]] = []
+    study_bytes = 0
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
-        for member in tar:
+        # Check the whole archive first; extract the study only once every check has passed.
+        for count, member in enumerate(tar, 1):
+            if count > _MAX_MEMBERS:
+                raise JobRefused(f"The repository archive has more than {_MAX_MEMBERS} entries.")
             if member.name.startswith("/") or ".." in member.name.split("/"):
                 raise JobRefused(f"The archive has an unsafe path: {member.name!r}.")
-            unpacked += member.size
-            if unpacked > _MAX_UNPACKED_BYTES:
+            # Where this entry ends in the unpacked stream: every header and padding byte so far.
+            end = member.offset_data + -(-member.size // _TAR_BLOCK) * _TAR_BLOCK
+            if end > _MAX_UNPACKED_BYTES:
                 raise JobRefused("The repository archive unpacks to more than 1 GB.")
             # GitHub puts every file under one top-level "<owner>-<repo>-<sha7>/" directory.
             path = member.name.partition("/")[2]
@@ -232,11 +255,14 @@ def _study_files(archive: bytes, study: str) -> dict[str, bytes]:
             name = path[len(prefix):]
             if not member.isfile():
                 raise JobRefused(f"{path} is a link or special file; a study holds regular files only.")
-            if name == LAUNCHER_NAME:
+            if name == LAUNCHER_NAME or name.startswith(f"{LAUNCHER_NAME}/"):
                 raise JobRefused(f"{path} clashes with the trusted launcher; rename it.")
             study_bytes += member.size
             if study_bytes > _MAX_STUDY_BYTES:
                 raise JobRefused(f"The study is larger than {_MAX_STUDY_BYTES >> 20} MB.")
+            selected.append((name, member))
+        files: dict[str, bytes] = {}
+        for name, member in selected:
             extracted = tar.extractfile(member)
             files[name] = extracted.read() if extracted else b""
     return files
@@ -320,28 +346,31 @@ def start_job(
     if not allowed or not _target_allowed(f"{match[1]}/{match[2]}", allowed):
         raise JobRefused(f"{match[1]}/{match[2]} is not a repository this deployment manages.")
     study = study.strip().rstrip("/")
-    if not _REL_PATH.fullmatch(study):
-        raise JobRefused("study must be a relative directory in the repository, such as studies/<slug>.")
+    # The study becomes a tag value, which SageMaker caps at 256 characters.
+    if not (len(study) <= _MAX_TAG_VALUE and _REL_PATH.fullmatch(study)):
+        raise JobRefused(
+            f"study must be a relative directory in the repository, such as studies/<slug>, "
+            f"of at most {_MAX_TAG_VALUE} characters."
+        )
     if not _SPEC.fullmatch(spec):
         raise JobRefused("spec must be 1-16 characters of a-z, 0-9 and '-'.")
     token = _get_token(gh, False)
     if not token:
         raise JobRefused("No GitHub token is configured.")
 
-    pr = _rest_call("GET", f"/repos/{match[1]}/{match[2]}/pulls/{match[3]}", token)
-    repo, number, sha = pr["base"]["repo"]["full_name"], int(pr["number"]), pr["head"]["sha"]
-    if not _target_allowed(repo, allowed):
-        raise JobRefused(f"{repo} is not a repository this deployment manages.")
-    if pr["state"] != "open":
-        raise JobRefused(f"{repo}#{number} is {pr['state']}; only an open study PR can start a job.")
-    if not (isinstance(sha, str) and _SHA.fullmatch(sha)):
-        raise JobRefused("GitHub returned no head commit for the pull request.")
+    pr_path = f"/repos/{match[1]}/{match[2]}/pulls/{match[3]}"
+    repo, number, sha = _open_pr(pr_path, allowed, token)
     name = f"{settings.tag}-{sha[:7]}-{spec}"
     if not _JOB_NAME.fullmatch(name):
         raise JobRefused(f"spec {spec!r} does not make a valid SageMaker job name.")
     approver = _approver(repo, number, sha, token)
     files = _study_files(_download(f"/repos/{repo}/tarball/{sha}", token), study)
     job = _job_spec(files, spec, settings)
+    # The PR or its reviews may have changed during the reads above: check both again right
+    # before the first write, so the job runs only what is still approved.
+    if _open_pr(pr_path, allowed, token) != (repo, number, sha):
+        raise JobRefused(f"{repo}#{number} changed while the job was prepared; start it again.")
+    _approver(repo, number, sha, token, only=approver)
 
     code_key = f"code/{name}/sourcedir.tar.gz"
     code_uri = f"s3://{settings.bucket}/{code_key}"

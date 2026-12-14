@@ -99,6 +99,8 @@ class FakeGitHub:
         self.roles = {"pi-maint": "maintain", "owner": "admin", "writer": "write", "lab-bot": "admin"}
         self.archive = _tarball(_study())
         self.paths: list[str] = []
+        # Runs after the archive download: GitHub changing between the tool's two reads.
+        self.after_download: Any = lambda g: None
 
     def rest(self, method: str, path: str, token: str, **_: Any) -> Any:
         assert method == "GET" and token == "ghp_test"
@@ -114,6 +116,7 @@ class FakeGitHub:
 
     def download(self, path: str, token: str) -> bytes:
         assert path == f"/repos/{REPO}/tarball/{SHA}" and token == "ghp_test"
+        self.after_download(self)
         return self.archive
 
 
@@ -208,6 +211,31 @@ def test_maintainer_approval_at_head_starts_the_job(github: FakeGitHub, aws: Any
     # Only the study directory ships, flattened, plus the launcher; the archive is reproducible.
     assert set(_members(put["Body"])) == {"PREREG.md", "run.py", "analyze.py", "strandly_job.py"}
     assert put["Body"][4:8] == b"\0\0\0\0"  # gzip header mtime
+    # The PR and the approver's role are read twice: at the start and right before the upload.
+    pr, permission = f"/repos/{REPO}/pulls/7", f"/repos/{REPO}/collaborators/pi-maint/permission"
+    assert (github.paths.count(pr), github.paths.count(permission)) == (2, 2)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda g: g.pr.update(head={"sha": OTHER_SHA}), "changed while the job was prepared"),
+        (lambda g: g.pr.update(state="closed"), "only an open study PR"),
+        (lambda g: g.pr.update(base={"repo": {"full_name": "example-org/other"}}), "changed while"),
+        (lambda g: g.pr.update(number=8), "changed while"),
+        (lambda g: setattr(g, "reviews", [_review("pi-maint", "DISMISSED")]), "No repository admin"),
+        (lambda g: setattr(g, "reviews", [_review("owner")]), "No repository admin"),
+        (lambda g: g.roles.update({"pi-maint": "write"}), "No repository admin"),
+        (lambda g: g.reviews.append(_review("owner", "CHANGES_REQUESTED")), "Maintainer owner requested changes"),
+    ],
+)
+def test_a_change_on_github_before_the_upload_starts_nothing(
+    github: FakeGitHub, aws: Any, change: Any, message: str
+) -> None:
+    github.after_download = change
+    status, text = _start(aws)
+    assert status == "error" and message in text, text
+    assert aws[0].puts == []  # and no CreateTrainingJob: the stubber has no response queued
 
 
 def test_launcher_runs_the_analysis_only_after_the_entrypoint_succeeds(tmp_path: Any) -> None:
@@ -263,6 +291,8 @@ def _spec(**change: Any) -> bytes:
         (lambda g: setattr(g, "archive", _tarball(_study(), link="studies/s1/data.csv")), "link or special file"),
         (lambda g: setattr(g, "archive", _tarball(_study(), member="../escape.py")), "unsafe path"),
         (lambda g: setattr(g, "archive", _tarball(_study(**{"studies/s1/strandly_job.py": b""}))), "clashes"),
+        (lambda g: setattr(g, "archive", _tarball(_study(**{"studies/s1/strandly_job.py/x.txt": b"x"}))),
+         "clashes"),
         (lambda g: setattr(g, "archive", _tarball(_study(**{"studies/s1/PREREG.md": _spec(instance_type="ml.p5.48xlarge")}))),
          "is not allowed"),
         (lambda g: setattr(g, "archive", _tarball(_study(**{"studies/s1/PREREG.md": _spec(instance_count=2)}))),
@@ -293,6 +323,7 @@ def test_start_is_refused(github: FakeGitHub, aws: Any, setup: Any, message: str
         ({"pr_url": "https://example.com/example-org/program/pull/7"}, "pr_url must look like"),
         ({"study": "../studies/s1"}, "study must be"),
         ({"study": "/studies/s1"}, "study must be"),
+        ({"study": "studies/" + "x" * 249}, "at most 256 characters"),
         ({"spec": "Primary!"}, "spec must be"),
     ],
 )
@@ -302,6 +333,62 @@ def test_bad_arguments_are_refused_before_github_is_read(
     status, text = _start(aws, **args)
     assert status == "error" and message in text
     assert github.paths == [] and aws[0].puts == []
+
+
+def test_a_256_character_study_makes_a_valid_request(github: FakeGitHub, aws: Any) -> None:
+    study = "studies/" + "x" * 248
+    github.archive = _tarball({f"{study}/{k.rsplit('/', 1)[1]}": v for k, v in _study().items() if "/s1/" in k})
+    # Botocore checks the request against the service model, the 256-character tag value included.
+    aws[2].add_response("create_training_job", {"TrainingJobArn": "arn:x"})
+    status, text = _start(aws, study=study)
+    assert status == "success", text
+    assert aws[0].puts[0]["Key"] == f"code/{NAME}/sourcedir.tar.gz"
+
+
+def _entries(archive: bytes) -> tuple[int, int]:
+    """(entries, unpacked bytes up to the end of the last entry) of an archive."""
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        members = tar.getmembers()
+        return len(members), tar.offset
+
+
+def test_the_entry_cap_counts_every_archive_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    archive = _tarball(_study())
+    count, _ = _entries(archive)
+    monkeypatch.setattr(rj, "_MAX_MEMBERS", count)
+    assert set(rj._study_files(archive, "studies/s1")) == {"PREREG.md", "run.py", "analyze.py"}
+    monkeypatch.setattr(rj, "_MAX_MEMBERS", count - 1)
+    with pytest.raises(rj.JobRefused, match=f"more than {count - 1} entries"):
+        rj._study_files(archive, "studies/s1")
+
+
+def test_a_bomb_of_empty_files_is_refused() -> None:
+    bomb = _tarball(_study(**{f"other/{i}": b"" for i in range(rj._MAX_MEMBERS)}))
+    with pytest.raises(rj.JobRefused, match="entries"):
+        rj._study_files(bomb, "studies/s1")
+
+
+def test_the_unpacked_cap_counts_headers_and_padding(monkeypatch: pytest.MonkeyPatch) -> None:
+    archive = _tarball(_study())
+    _, unpacked = _entries(archive)
+    # The pax global header, the top directory and five files: 2 + 1 + 5 * 2 blocks.
+    assert unpacked == 13 * 512
+    monkeypatch.setattr(rj, "_MAX_UNPACKED_BYTES", unpacked)
+    assert "PREREG.md" in rj._study_files(archive, "studies/s1")
+    monkeypatch.setattr(rj, "_MAX_UNPACKED_BYTES", unpacked - 1)
+    with pytest.raises(rj.JobRefused, match="unpacks to more than"):
+        rj._study_files(archive, "studies/s1")
+
+
+def test_nothing_is_extracted_from_an_archive_that_fails_a_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    extracted: list[str] = []
+    real = tarfile.TarFile.extractfile
+    monkeypatch.setattr(tarfile.TarFile, "extractfile", lambda self, m: extracted.append(m.name) or real(self, m))
+    archive = _tarball(_study(), link="zzz/link")  # the study comes first, the bad entry last
+    monkeypatch.setattr(rj, "_MAX_MEMBERS", _entries(archive)[0] - 1)
+    with pytest.raises(rj.JobRefused):
+        rj._study_files(archive, "studies/s1")
+    assert extracted == []
 
 
 def test_a_second_start_of_the_same_job_is_refused(github: FakeGitHub, aws: Any) -> None:
