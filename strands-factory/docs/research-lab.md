@@ -50,6 +50,9 @@ The pack adds these skills. You ask in plain language, or name a skill to be exp
 | `replicate` | Check a published number at the paper's scale: the authors' artifact as is, then a reimplementation from the paper | One comment: `Replicated`, `Partially replicated`, `Not replicated`, `Insufficient information`, or `Needs a preregistered study` |
 | `research-review` | Review a study PR with methods, statistics, reproducibility, and claims passes | One review, with findings tiered on whether a fix would change a conclusion |
 | `lab-brief` | Summarize merged studies and new papers in the lab's arXiv categories and venues | A brief file and a TL;DR, every item linked |
+| `baseline-refresh` | Re-run the studies behind findings when a model, dataset, or library version they pin changes | One refresh study PR per affected study, and a comparison that flags every changed verdict |
+| `writeup` | Draft a report from merged findings | One PR that adds `writeups/<slug>.md`, every claim cited |
+| `lab-meeting` | Prepare the weekly lab meeting: decisions for the PI, study stages, FINDINGS.md changes, open questions | One post in the home channel, or one comment on the program's "Lab meeting" issue |
 
 The built-in skills stay available, so the same deployment can still review code with `code-review` or open a pull request with `implement`. Pack skill names never collide with built-in names. A collision fails the build instead of shadowing a skill.
 
@@ -60,6 +63,37 @@ The built-in skills stay available, so the same deployment can still review code
 `replicate` picks its verdict from a table in its skill file, so each outcome has exactly one verdict. Only runs at the paper's scale decide. A reduced-scale run is reported as an exploratory probe and never changes the verdict. Two verdicts need no run at all. A claim with no number, or with no reported spread and no tolerance in the request, gets `Insufficient information`. A claim that no path can run at paper scale within the sandbox cap gets `Needs a preregistered study`, with the cost arithmetic. A paper without published code goes straight to the reimplementation, which then decides alone.
 
 Each pack skill ships a `GOALS.md` with acceptance criteria for the goal-loop critic. For example, research-intake fails its goals when it cites a paper that no tool call returned.
+
+## Refresh a baseline
+
+A finding holds for the versions its study pinned. When a model, a dataset, or a library changes, ask for a refresh, for example "use baseline-refresh: datasets 3.0.0 is out, for example-org/lab-program". The skill searches every study for the pin and collects the findings that rest on each affected study.
+
+It opens one refresh study per affected study, at most 5 per conversation. A refresh is a copy of the study with only the pin lines changed and a "Refresh of #N" note. It then follows the `study` workflow: the PI approves, the jobs run, and the results land as new FINDINGS.md rows.
+
+When the results land, the skill posts a `## Refresh comparison` comment on the refresh PR. The comment lists each hypothesis with its original status and its new verdict, and marks each changed verdict `⚠ changed`. The skill never edits an old row. Whether to retract the original finding is the PI's decision.
+
+## Write up findings
+
+`writeup` drafts a report from merged findings as one pull request that adds `writeups/<slug>.md`. Every claim cites its FINDINGS.md row, the row's evidence, and the study PR. A writeup adds no analysis: each number comes from FINDINGS.md or a study's RESULTS.md.
+
+Before the pull request opens, the `research-review/claims` pass traces every number to its source. A claim the evidence does not support stays in the text with an inline `⚠ UNSUPPORTED` marker. The PI decides whether to remove it or rewrite it.
+
+## Weekly lab meeting
+
+`lab-meeting` writes the notes for the PI's weekly meeting, one section per program repository. A section lists the decisions only the PI can make and the open study PRs with their stage. It also lists the FINDINGS.md changes of the past 7 days and the open questions. A study's stage is `awaiting approval`, `approved, jobs not started`, `jobs running`, `results under review`, or `ready to merge`. The skill posts once and changes nothing else.
+
+Ask for the weekly job in Slack, in the portal, or with a GitHub mention, for example "every Monday at 9:00 London time, run lab-meeting for example-org/lab-program". The agent's `schedule` tool then creates the job with this request:
+
+```json
+{"action": "create", "name": "Lab meeting", "skill": "lab-meeting",
+ "prompt": "Run the weekly lab meeting for example-org/lab-program.",
+ "when": "cron(0 9 ? * MON *)", "timezone": "Europe/London",
+ "session_mode": "per-run", "notify": "none"}
+```
+
+With `notify` set to `none`, the job has no fixed destination. When the [home channel](using-strands-factory.md#home-channel) is on, each run posts one notification there. When it is off, each run comments on the open issue titled "Lab meeting" in each program repository, and creates that issue the first time.
+
+Like every recurring job, the lab meeting expires 90 days after it is created, changed, or resumed ([Schedule work](using-strands-factory.md#schedule-work)). Resume it on the portal's Schedules page, or ask the agent to.
 
 ## The data rule
 
@@ -81,7 +115,7 @@ The pack also provides the lab persona, `strandly.research:persona`: a candid re
 
 The agent runs only as a deployment. From a checkout, after `uv sync --locked --all-extras`, you can check the profile before you deploy.
 
-List the skill catalog the profile selects. The output holds the built-in skills plus the five pack skills:
+List the skill catalog the profile selects. The output holds the built-in skills plus the pack skills:
 
 ```bash
 STRANDLY_PROFILE=infra/example-lab-profile.json uv run --no-sync python -c \

@@ -1,0 +1,104 @@
+"""The research pack's baseline-refresh, writeup and lab-meeting skills, and the weekly job docs show."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+from strands.vended_plugins.skills import Skill
+
+from fake_schedules import FakeDynamoDB, FakeScheduler
+from strandly import research
+from strandly.core.context import RUN_CONTEXT_STATE_KEY, SLACK_CHANNEL_KEY, RuntimeContext
+from strandly.ops.schedules import dispatch
+from strandly.ops.schedules.checks import MAX_CHECKS_PER_SESSION
+from strandly.ops.schedules.model import KIND_RECURRING
+from strandly.ops.schedules.service import ScheduleService, builtin_skill_names
+from strandly.ops.schedules.store import JobStore
+from strandly.ops.schedules.timer import JobTimer, TimerSettings
+from strandly.tools.schedule import make_schedule_tool
+
+SKILLS = research.skills()
+DOCS = (Path(__file__).resolve().parents[3] / "docs" / "research-lab.md").read_text()
+NOW = datetime(2030, 1, 1, 12, 0, tzinfo=timezone.utc)
+HOME = "C0HOME"
+# A request from a home-channel thread, and one from a GitHub mention on the program repository.
+SLACK_HOME = {"slackChannelId": HOME, "slackUserId": "U0PI", "slackThreadTs": "1791234567.000100", "triggerSource": "slack:U0PI"}
+GITHUB = {
+    "triggerSource": "github:@example-pi", "githubUrl": "https://github.com/example-org/lab-program/issues/1",
+    "githubUserId": "12345", "githubIssuer": "https://github.com",
+}
+
+
+def _text(skill: str, name: str = "SKILL.md") -> str:
+    return (SKILLS / skill / name).read_text()
+
+
+def _documented_request() -> dict[str, str]:
+    block = re.search(r'```json\n(\{"action": "create", "name": "Lab meeting".*?)\n```', DOCS, re.DOTALL)
+    assert block, "docs/research-lab.md shows the lab-meeting schedule request"
+    return json.loads(block.group(1))
+
+
+@pytest.mark.parametrize("event", [SLACK_HOME, GITHUB], ids=["home-thread", "github-mention"])
+def test_the_documented_request_creates_a_weekly_lab_meeting_with_no_fixed_destination(event, monkeypatch):
+    monkeypatch.setenv("STRANDLY_SKILL_PACKS", "strandly.research:skills")
+    service = ScheduleService(
+        JobStore(FakeDynamoDB(), "strandly-test-schedules"),
+        JobTimer(FakeScheduler(clock=lambda: NOW), TimerSettings("g", "arn:fn", "arn:role"), clock=lambda: NOW),
+        skills=builtin_skill_names, clock=lambda: NOW, config=object(), sleep=lambda _s: None,
+    )
+    ctx = RuntimeContext(event=event)
+    tool = make_schedule_tool(ctx, lambda: service, home_channel=HOME, allowed_owners=("example-org",))
+    out = tool(tool_context=SimpleNamespace(invocation_state={RUN_CONTEXT_STATE_KEY: ctx}), **_documented_request())
+    assert out["status"] == "success", out["content"][0]["text"]
+
+    (job,) = service.list_jobs()
+    assert (job.kind, job.skill, job.session_mode, job.notify) == (KIND_RECURRING, "lab-meeting", "per-run", None)
+    runs = [r.astimezone(ZoneInfo("Europe/London")) for r in job.next_runs(NOW, 3)]
+    assert [(r.strftime("%a"), r.hour, r.minute) for r in runs] == [("Mon", 9, 0)] * 3
+    assert {b - a for a, b in zip(runs, runs[1:], strict=False)} == {timedelta(days=7)}
+    # The run loads the skill, and no notify line tells it where to post: the skill decides.
+    assert job.run_prompt().startswith('skills(skill_name="lab-meeting")')
+    assert "post your result" not in job.run_prompt()
+    assert dispatch.notify_context(job, SimpleNamespace(slack_home_channel=HOME)) == {SLACK_CHANNEL_KEY: HOME}
+    assert dispatch.notify_context(job, SimpleNamespace(slack_home_channel=None)) == {}
+
+
+def test_lab_meeting_posts_where_the_job_sends_it_and_is_read_only_otherwise():
+    skill = Skill.from_file(SKILLS / "lab-meeting")
+    assert not {"write", "edit", "subagent", "schedule"} & set(skill.allowed_tools or ())
+    for text in (_text("lab-meeting"), _text("lab-meeting", "GOALS.md")):
+        assert "`notify_team`" in text and "`Lab meeting`" in text
+
+
+def test_lab_meeting_stages_are_the_ones_the_docs_name():
+    stages = re.findall(r"^   \| `([a-z, ]+)` \|", _text("lab-meeting"), re.MULTILINE)
+    assert {"awaiting approval", "jobs running", "results under review", "ready to merge"} <= set(stages)
+    assert all(f"`{stage}`" in DOCS for stage in stages)
+
+
+def test_lab_meeting_reads_the_markers_the_refresh_and_writeup_skills_write():
+    meeting = _text("lab-meeting")
+    for marker, skill in (("## Refresh comparison", "baseline-refresh"), ("⚠ changed", "baseline-refresh"), ("⚠ UNSUPPORTED", "writeup")):
+        assert marker in _text(skill) and marker in _text(skill, "GOALS.md") and marker in meeting
+
+
+def test_the_refresh_cap_fits_the_check_jobs_one_conversation_holds():
+    skill = _text("baseline-refresh")
+    cap = int(re.search(r"refresh at most (\d+) studies per conversation", skill).group(1))
+    assert f"holds at most {MAX_CHECKS_PER_SESSION}" in skill
+    assert 2 * cap <= MAX_CHECKS_PER_SESSION  # an approval check and a jobs check per study
+    assert f"At most {cap} refresh PRs" in _text("baseline-refresh", "GOALS.md")
+
+
+def test_refresh_and_writeup_never_rewrite_a_finding():
+    refresh, writeup = _text("baseline-refresh"), _text("writeup")
+    assert "only added lines" in refresh and "only added lines" in _text("baseline-refresh", "GOALS.md")
+    assert "`study`" in refresh and "Never merge" in refresh and "Never merge" in writeup
+    assert "`research-review/claims`" in writeup and "No new analysis" in writeup
