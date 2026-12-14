@@ -5,7 +5,7 @@ description: "Run a Strands Factory deployment as an applied-science lab: GitHub
 
 # Research lab
 
-A research lab is a Strands Factory deployment that selects the research skill pack, `strandly.research`. The pack's skills serve a principal investigator (PI) and their team. They scope research questions, decide which ones deserve a study, and keep exploratory work apart from confirmatory evidence. Every surface works as before: the portal, the CLI, Slack, GitHub `@mentions`, and schedules.
+A research lab is a Strands Factory deployment that selects the research skill pack, `strandly.research`. The pack's skills serve a principal investigator (PI) and their team. They scope research questions, decide which ones deserve a study, replicate published claims, review studies, and write a research brief. They keep exploratory work apart from confirmatory evidence. Every surface works as before: the portal, the CLI, Slack, GitHub `@mentions`, and schedules.
 
 ## GitHub is the lab
 
@@ -47,8 +47,17 @@ The pack adds these skills. You ask in plain language, or name a skill to be exp
 |---|---|---|
 | `research-intake` | Turn a research-question issue into a proposal: prior work, data licence, an exploratory feasibility probe, power and cost | One proposal comment on the issue |
 | `research-triage` | Decide whether a question deserves a study: novelty, agenda fit, feasibility, power, cost, data licence, what could embarrass the PI | A verdict (`accept`, `defer`, `redirect`, `reject`, or `escalate`) with the alternative |
+| `replicate` | Check a published number at the paper's scale: the authors' artifact as is, then a reimplementation from the paper | One comment: `Replicated`, `Partially replicated`, `Not replicated`, `Insufficient information`, or `Needs a preregistered study` |
+| `research-review` | Review a study PR with methods, statistics, reproducibility, and claims passes | One review, with findings tiered on whether a fix would change a conclusion |
+| `lab-brief` | Summarize merged studies and new papers in the lab's arXiv categories and venues | A brief file and a TL;DR, every item linked |
 
 The built-in skills stay available, so the same deployment can still review code with `code-review` or open a pull request with `implement`. Pack skill names never collide with built-in names. A collision fails the build instead of shadowing a skill.
+
+`research-review` runs its methods pass on the `outside` subagent model tier, a model family other than the default one. When the deployment configures no `outside` tier, that pass runs on `advanced`, and the review says so.
+
+`research-review` also works before the PI approves a study. It then reviews PREREG.md at the pull request's head as a proposed plan and reports `Freeze: not approved`. A missing approval is not a finding. The skill posts its review as a comment and never submits an approving review, because only the PI's approval freezes a study.
+
+`replicate` picks its verdict from a table in its skill file, so each outcome has exactly one verdict. Only runs at the paper's scale decide. A reduced-scale run is reported as an exploratory probe and never changes the verdict. Two verdicts need no run at all. A claim with no number, or with no reported spread and no tolerance in the request, gets `Insufficient information`. A claim that no path can run at paper scale within the sandbox cap gets `Needs a preregistered study`, with the cost arithmetic. A paper without published code goes straight to the reimplementation, which then decides alone.
 
 Each pack skill ships a `GOALS.md` with acceptance criteria for the goal-loop critic. For example, research-intake fails its goals when it cites a paper that no tool call returned.
 
@@ -72,7 +81,7 @@ The pack also provides the lab persona, `strandly.research:persona`: a candid re
 
 The agent runs only as a deployment. From a checkout, after `uv sync --locked --all-extras`, you can check the profile before you deploy.
 
-List the skill catalog the profile selects. The output holds the built-in skills plus `research-intake` and `research-triage`:
+List the skill catalog the profile selects. The output holds the built-in skills plus the five pack skills:
 
 ```bash
 STRANDLY_PROFILE=infra/example-lab-profile.json uv run --no-sync python -c \

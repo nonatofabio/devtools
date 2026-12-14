@@ -35,8 +35,15 @@ PACK_SKILLS = sorted(p.parent for p in research.skills().glob("*/SKILL.md"))
 PACK_ROLES = sorted(research.skills().glob("*/assets/roles/*.md"))
 # Every tool the harness builds for a top-level agent: a SKILL.md's allowed-tools may name these.
 HARNESS_TOOLS = SUBAGENT_SCOPABLE_TOOLS | UNSCOPED_BUILTIN_TOOLS | {SKILLS_TOOL_NAME, SCHEDULE_TOOL_NAME}
-# Judging roles must not edit what they judge.
-NO_WRITE_ROLES = ["research-triage/assessor"]
+# Judging roles must not edit what they judge; evidence roles must not post (the orchestrator does).
+NO_WRITE_ROLES = [
+    "research-triage/assessor",
+    "research-review/methods",
+    "research-review/statistics",
+    "research-review/claims",
+    "lab-brief/gatherer",
+]
+NO_GITHUB_ROLES = ["replicate/replicator", "research-review/reproducibility", "research-review/statistics"]
 _REF = re.compile(r"skills/([a-z0-9_-]+/[A-Za-z0-9_./-]+\.md)")
 
 
@@ -47,7 +54,7 @@ def _role_name(path: Path) -> str:
 def test_the_pack_merges_with_every_builtin_skill_and_shadows_none():
     builtin = {p.parent.name for p in BUILTIN.glob("*/SKILL.md")}
     pack = {p.name for p in PACK_SKILLS}
-    assert pack == {"research-intake", "research-triage"}
+    assert pack == {"research-intake", "research-triage", "replicate", "research-review", "lab-brief"}
     assert not builtin & pack
     assert {p.parent.name for p in MERGED.glob("*/SKILL.md")} == builtin | pack
     assert (MERGED / SHARED_SKILLS_DIR / "work-product-emit.md").is_file()
@@ -104,6 +111,97 @@ def test_role_parses_with_a_scope_subagent_accepts(path):
 @pytest.mark.parametrize("name", NO_WRITE_ROLES)
 def test_judging_roles_cannot_edit(name):
     assert not {"write", "edit"} & set(load_roles(MERGED)[name].tools or ())
+
+
+@pytest.mark.parametrize("name", NO_GITHUB_ROLES)
+def test_evidence_roles_cannot_reach_github(name):
+    assert "use_github" not in set(load_roles(MERGED)[name].tools or ())
+
+
+def test_research_review_routes_one_pass_to_another_model_family():
+    text = (research.skills() / "research-review/SKILL.md").read_text()
+    assert "`outside`" in text and "`advanced`" in text
+    for role in ("methods", "statistics", "reproducibility", "claims"):
+        assert f"`research-review/{role}`" in text
+
+
+REPLICATE = research.skills() / "replicate"
+COMPLETED = {"meets", "direction", "misses"}
+# The verdict table in replicate/SKILL.md, one predicate per row, over (claim usable, Path A, Path B).
+# A claim with no number, or no spread and no stated tolerance, is not usable and runs nothing.
+VERDICT_RULES = {
+    "Insufficient information": lambda ok, a, b: not ok or (not {a, b} & COMPLETED and "over-cap" not in {a, b}),
+    "Needs a preregistered study": lambda ok, a, b: ok and not {a, b} & COMPLETED and "over-cap" in {a, b},
+    "Replicated": lambda ok, a, b: ok and "meets" in {a, b},
+    "Partially replicated": lambda ok, a, b: ok and "meets" not in {a, b} and "direction" in {a, b},
+    "Not replicated": lambda ok, a, b: ok and {a, b} & COMPLETED == {"misses"},
+}
+
+
+def _path_statuses(path: str) -> list[str]:
+    role = (REPLICATE / "assets/roles/replicator.md").read_text()
+    line = next(line for line in role.splitlines() if line.startswith(f"PATH {path}: "))
+    return line.split(": ", 1)[1].split(" — ")[0].split(" | ")
+
+
+def test_every_replicate_outcome_gets_exactly_one_verdict():
+    skill = (REPLICATE / "SKILL.md").read_text()
+    assert re.findall(r"^   \| \*\*(.+?)\*\* \|", skill, re.MULTILINE) == list(VERDICT_RULES)
+    a_statuses, b_statuses = _path_statuses("A"), _path_statuses("B")
+    assert set(a_statuses) == {"not-provided", "over-cap", "blocked"} | COMPLETED
+    assert set(b_statuses) == {"not-needed", "over-cap", "blocked"} | COMPLETED
+    outcomes = [(False, None, None)]  # no number, or no spread and no stated tolerance
+    outcomes += [(True, a, b) for a in a_statuses for b in b_statuses]  # includes over the cap
+    reached = set()
+    for outcome in outcomes:
+        verdicts = [name for name, rule in VERDICT_RULES.items() if rule(*outcome)]
+        assert len(verdicts) == 1, (outcome, verdicts)
+        reached |= set(verdicts)
+    assert reached == set(VERDICT_RULES)
+
+    def verdict(*outcome):
+        return next(name for name, rule in VERDICT_RULES.items() if rule(*outcome))
+
+    # No path fits the cap: no run. No artifact: Path B decides alone.
+    assert verdict(True, "not-provided", "over-cap") == verdict(True, "over-cap", "over-cap") == "Needs a preregistered study"
+    assert verdict(True, "not-provided", "misses") == "Not replicated"
+    assert verdict(True, "not-provided", "meets") == "Replicated"
+    assert verdict(True, "direction", "misses") == "Partially replicated"  # the paths disagree
+    assert verdict(True, "misses", "blocked") == "Not replicated"
+
+
+def test_no_run_verdicts_use_a_template_whose_omitted_fields_goals_never_require():
+    skill = (REPLICATE / "SKILL.md").read_text()
+    goals = (REPLICATE / "GOALS.md").read_text()
+    docs = (REPO / "docs" / "research-lab.md").read_text()
+    short, result = re.findall(r"````markdown\n(.*?)````", skill, re.DOTALL)
+    assert short.startswith("## Replication: <Insufficient information | Needs a preregistered study>")
+    assert result.startswith("## Replication: <Replicated | Partially replicated | Not replicated>")
+    assert all(f"`{name}`" in docs for name in VERDICT_RULES) and "verdict table in SKILL.md" in goals
+
+    def fields(template: str) -> set[str]:
+        return set(re.findall(r"\*\*([^*]+?)\.\*\*", template)) | set(re.findall(r"<summary>(.*?)</summary>", template))
+
+    omitted = fields(result) - fields(short)
+    assert {"Our result", "Exploratory probes", "Environment, script and output"} <= omitted
+    terms = {part.strip().lower() for name in omitted for part in re.split(r",| and ", name)}
+    run_only = "Replicated, Partially replicated and Not replicated:"
+    bullets = [b for b in goals.split("\n- ")[1:] if not b.startswith(run_only)]
+    assert len(bullets) < len(goals.split("\n- ")) - 1, "GOALS.md keeps run-only checks in one bullet"
+    for bullet in bullets:
+        assert not [t for t in terms if t in bullet.lower()], bullet
+
+
+def test_research_review_handles_a_study_no_maintainer_approved():
+    skill = (research.skills() / "research-review/SKILL.md").read_text()
+    methods = (research.skills() / "research-review/assets/roles/methods.md").read_text()
+    goals = (research.skills() / "research-review/GOALS.md").read_text()
+    for text in (skill, methods, goals):
+        assert "Freeze: not approved" in text
+    assert "approved SHA (or `none`)" in skill and "`none` → PREREG.md at head is the" in methods
+    assert "never a finding" in skill and "not a finding" in goals
+    # Only the PI's approval freezes a study, so the agent's own review never approves.
+    assert "event `COMMENT`" in skill and "Never submit an `APPROVE` review" in skill
 
 
 def test_prereg_template_carries_a_strict_json_primary_job_spec():
