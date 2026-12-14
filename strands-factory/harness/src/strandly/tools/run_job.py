@@ -1,0 +1,486 @@
+"""The ``run_job`` tool: run a study's preregistered job as a SageMaker training job.
+
+Only the top agent gets it, and only with GitHub and the ``STRANDLY_JOB_*`` configuration. The model
+names a pull request; GitHub's answers supply the rest: the head commit, a maintainer's approval of
+that commit, and the job spec in ``<study>/PREREG.md`` at it. See docs/research-jobs.md.
+"""
+
+from __future__ import annotations
+
+import gzip
+import io
+import json
+import logging
+import math
+import re
+import tarfile
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from strandly.core.config import (
+    JOB_BUCKET,
+    JOB_IMAGE,
+    JOB_INSTANCE_TYPES,
+    JOB_MAX_INSTANCES,
+    JOB_MAX_RUNTIME_HOURS,
+    JOB_ROLE_ARN,
+    MANAGED_BY_VALUE,
+)
+from strandly.ops.github import open_github
+from strandly.tools.github_client import GITHUB_REST_URL, _get_token, _rest_call, resolve_self_login
+from strandly.tools.github_guardrails import _target_allowed
+
+if TYPE_CHECKING:
+    from strandly.core.config import Config, GitHubSettings
+
+logger = logging.getLogger(__name__)
+
+RUN_JOB_TOOL_NAME = "run_job"
+LAUNCHER_NAME = "strandly_job.py"
+#: The tags on every job, in this order; the agent's IAM grant allows exactly these keys.
+JOB_TAG_KEYS = ("ManagedBy", "repo", "pr", "sha", "study", "spec", "approver")
+DEFAULT_INSTANCE_TYPES = "ml.m5.large,ml.m5.xlarge"
+DEFAULT_MAX_RUNTIME_HOURS = 24
+DEFAULT_MAX_INSTANCES = 1
+_SAGEMAKER_MAX_RUNTIME_HOURS = 28 * 24
+_VOLUME_GB = 30
+_MAX_ARCHIVE_BYTES = 100 * 2**20
+_MAX_UNPACKED_BYTES = 1024 * 2**20
+_MAX_STUDY_BYTES = 20 * 2**20
+# Every entry costs a header and memory to parse, whatever its size.
+_MAX_MEMBERS = 20_000
+_TAR_BLOCK = 512
+_MAX_TAG_VALUE = 256
+_REVIEW_PAGES = 10
+_MAINTAINER_ROLES = frozenset({"admin", "maintain"})
+_DECISIVE_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
+_JOB_FIELDS = frozenset({"entrypoint", "analysis", "instance_type", "instance_count", "max_runtime_minutes"})
+
+_PR_URL = re.compile(r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+)/pull/([0-9]+)/?")
+# A path segment never starts with ".", so neither "." nor ".." can appear.
+_SEGMENT = r"[A-Za-z0-9_][A-Za-z0-9._-]*"
+_REL_PATH = re.compile(rf"{_SEGMENT}(?:/{_SEGMENT}){{0,15}}")
+_SPEC = re.compile(r"[a-z0-9-]{1,16}")
+_SHA = re.compile(r"[0-9a-f]{40}")
+# SageMaker's TrainingJobName pattern (at most 63 characters).
+_JOB_NAME = re.compile(r"[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}")
+_ARG_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
+_INSTANCE_TYPE = re.compile(r"ml\.[a-z0-9]+\.[a-z0-9]+")
+_ROLE_ARN = re.compile(r"arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]{1,512}")
+_BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
+_JOB_BLOCK = re.compile(r"^```job[ \t]+(\S+)[ \t]*\n(.*?)^```[ \t]*$", re.M | re.S)
+
+# The archive's entry point. The toolkit runs it from the code directory; a failure exits non-zero.
+_LAUNCHER = '''"""Written by run_job: run the study entrypoint, then the analysis only if it succeeded."""
+import json
+import os
+import subprocess
+import sys
+
+PLAN = json.loads(__PLAN__)
+
+if __name__ == "__main__":
+    here = os.path.dirname(os.path.abspath(__file__))
+    for script, *args in PLAN:
+        code = subprocess.call([sys.executable, os.path.join(here, script), *args], cwd=here)
+        if code != 0:
+            sys.exit(f"{script} exited with {code}")
+'''
+
+
+class JobRefused(Exception):
+    """A refused request; the message goes back to the model."""
+
+
+@dataclass(frozen=True)
+class JobSettings:
+    role_arn: str
+    bucket: str
+    image: str
+    tag: str
+    instance_types: frozenset[str]
+    max_runtime_hours: int
+    max_instances: int
+
+
+def _positive(raw: str | None, default: int) -> int:
+    value = default if raw is None else int(raw.strip())
+    if value < 1:
+        raise ValueError(raw)
+    return value
+
+
+def job_settings(config: Config) -> JobSettings | None:
+    """The job settings, or ``None`` (no tool) when one is missing or invalid."""
+    role, bucket, image, tag = (config.get(k) for k in (JOB_ROLE_ARN, JOB_BUCKET, JOB_IMAGE, MANAGED_BY_VALUE))
+    if not (role and bucket and image and tag):
+        return None
+    types = frozenset(t.strip() for t in (config.get(JOB_INSTANCE_TYPES) or DEFAULT_INSTANCE_TYPES).split(","))
+    try:
+        hours = _positive(config.get(JOB_MAX_RUNTIME_HOURS), DEFAULT_MAX_RUNTIME_HOURS)
+        instances = _positive(config.get(JOB_MAX_INSTANCES), DEFAULT_MAX_INSTANCES)
+    except ValueError:
+        hours = instances = 0
+    if not (
+        _ROLE_ARN.fullmatch(role)
+        and _BUCKET.fullmatch(bucket)
+        and not re.search(r"\s", image)
+        and len(tag) <= 32
+        and _JOB_NAME.fullmatch(tag)
+        and all(_INSTANCE_TYPE.fullmatch(t) for t in types)
+        and 1 <= hours <= _SAGEMAKER_MAX_RUNTIME_HOURS
+    ):
+        logger.warning("run_job is off: a STRANDLY_JOB_* value or the ManagedBy tag is invalid")
+        return None
+    return JobSettings(role, bucket, image, tag, types, hours, instances)
+
+
+def aws_clients(config: Config) -> Callable[[str], Any]:
+    """Lazy, cached boto3 clients from the runtime's role."""
+    cache: dict[str, Any] = {}
+
+    def client(service: str) -> Any:
+        if service not in cache:
+            import boto3
+
+            cache[service] = (config.boto_session() or boto3).client(service)
+        return cache[service]
+
+    return client
+
+
+def _open_pr(path: str, allowed: set[str], token: str) -> tuple[str, int, str]:
+    """``(base repository, number, head SHA)`` of an open PR in a managed repository."""
+    pr = _rest_call("GET", path, token)
+    repo, number, sha = pr["base"]["repo"]["full_name"], int(pr["number"]), pr["head"]["sha"]
+    if not _target_allowed(repo, allowed):
+        raise JobRefused(f"{repo} is not a repository this deployment manages.")
+    if pr["state"] != "open":
+        raise JobRefused(f"{repo}#{number} is {pr['state']}; only an open study PR can start a job.")
+    if not (isinstance(sha, str) and _SHA.fullmatch(sha)):
+        raise JobRefused("GitHub returned no head commit for the pull request.")
+    return repo, number, sha
+
+
+def _approver(repo: str, number: int, sha: str, token: str, only: str | None = None) -> str:
+    """The first maintainer who approved ``sha`` (``only`` that login); refuse when a maintainer
+    requests changes."""
+    bot = (resolve_self_login(token) or "").lower()
+    if not bot:
+        raise JobRefused("Cannot read the agent's own GitHub login, so approvals cannot be checked.")
+    reviews: list[Any] = []
+    for page in range(1, _REVIEW_PAGES + 1):
+        batch = _rest_call("GET", f"/repos/{repo}/pulls/{number}/reviews?per_page=100&page={page}", token)
+        if not isinstance(batch, list):
+            raise JobRefused("GitHub returned no review list.")
+        reviews += batch
+        if len(batch) < 100:
+            break
+    else:
+        raise JobRefused("The pull request has too many reviews to check.")
+
+    roles: dict[str, str] = {}
+
+    def maintainer(login: str) -> bool:
+        if login not in roles:
+            path = f"/repos/{repo}/collaborators/{urllib.parse.quote(login)}/permission"
+            try:
+                answer = _rest_call("GET", path, token)
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+                answer = {}
+            roles[login] = answer.get("role_name", "") if isinstance(answer, dict) else ""
+        return roles[login] in _MAINTAINER_ROLES
+
+    # GitHub lists reviews oldest first. A comment-only review changes no one's decision.
+    latest: dict[str, str] = {}
+    approvers: list[str] = []
+    for review in reviews:
+        login = ((review.get("user") or {}).get("login") or "") if isinstance(review, dict) else ""
+        state = review.get("state") if login else None
+        if login.lower() == bot or state not in _DECISIVE_STATES:
+            continue
+        latest[login] = state
+        if state == "APPROVED" and review.get("commit_id") == sha and login not in approvers:
+            approvers.append(login)
+    approvers = [login for login in approvers if only in (None, login)]
+    for login, state in latest.items():
+        if state == "CHANGES_REQUESTED" and maintainer(login):
+            raise JobRefused(f"Maintainer {login} requested changes; their latest review must not block.")
+    for login in approvers:
+        if maintainer(login):
+            return login
+    raise JobRefused(
+        f"No repository admin or maintainer (other than the agent) approved head commit {sha[:7]}. "
+        "Ask a maintainer to approve the study PR at this commit."
+    )
+
+
+def _download(path: str, token: str) -> bytes:
+    req = urllib.request.Request(f"{GITHUB_REST_URL}{path}")
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("User-Agent", "strandly-run-job/1.0")
+    with open_github(req, token, timeout=60) as resp:
+        data: bytes = resp.read(_MAX_ARCHIVE_BYTES + 1)
+    if len(data) > _MAX_ARCHIVE_BYTES:
+        raise JobRefused(f"The repository archive is larger than {_MAX_ARCHIVE_BYTES >> 20} MB.")
+    return data
+
+
+def _study_files(archive: bytes, study: str) -> dict[str, bytes]:
+    """The study directory's files from a GitHub tarball, keyed by path inside the study."""
+    prefix = f"{study}/"
+    selected: list[tuple[str, tarfile.TarInfo]] = []
+    study_bytes = 0
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        # Check the whole archive first; extract the study only once every check has passed.
+        for count, member in enumerate(tar, 1):
+            if count > _MAX_MEMBERS:
+                raise JobRefused(f"The repository archive has more than {_MAX_MEMBERS} entries.")
+            if member.name.startswith("/") or ".." in member.name.split("/"):
+                raise JobRefused(f"The archive has an unsafe path: {member.name!r}.")
+            # Where this entry ends in the unpacked stream: every header and padding byte so far.
+            end = member.offset_data + -(-member.size // _TAR_BLOCK) * _TAR_BLOCK
+            if end > _MAX_UNPACKED_BYTES:
+                raise JobRefused("The repository archive unpacks to more than 1 GB.")
+            # GitHub puts every file under one top-level "<owner>-<repo>-<sha7>/" directory.
+            path = member.name.partition("/")[2]
+            if not path.startswith(prefix) or member.isdir():
+                continue
+            name = path[len(prefix):]
+            if not member.isfile():
+                raise JobRefused(f"{path} is a link or special file; a study holds regular files only.")
+            if name == LAUNCHER_NAME or name.startswith(f"{LAUNCHER_NAME}/"):
+                raise JobRefused(f"{path} clashes with the trusted launcher; rename it.")
+            study_bytes += member.size
+            if study_bytes > _MAX_STUDY_BYTES:
+                raise JobRefused(f"The study is larger than {_MAX_STUDY_BYTES >> 20} MB.")
+            selected.append((name, member))
+        files: dict[str, bytes] = {}
+        for name, member in selected:
+            extracted = tar.extractfile(member)
+            files[name] = extracted.read() if extracted else b""
+    return files
+
+
+def _job_spec(files: dict[str, bytes], spec: str, settings: JobSettings) -> dict[str, Any]:
+    """The validated ``job <spec>`` block of the study's PREREG.md."""
+    if "PREREG.md" not in files:
+        raise JobRefused("The study has no PREREG.md at the approved commit.")
+    text = files["PREREG.md"].decode("utf-8", "replace")
+    bodies = [m[2] for m in _JOB_BLOCK.finditer(text) if m[1] == spec]
+    if len(bodies) != 1:
+        raise JobRefused(f"PREREG.md must hold exactly one ```job {spec} block; it holds {len(bodies)}.")
+
+    def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        if len({k for k, _ in pairs}) != len(pairs):
+            raise ValueError("duplicate key")
+        return dict(pairs)
+
+    def no_constant(name: str) -> Any:
+        raise ValueError(name)
+
+    try:
+        job = json.loads(bodies[0], object_pairs_hook=no_duplicates, parse_constant=no_constant)
+    except ValueError as e:
+        raise JobRefused(f"The job {spec} block is not strict JSON ({e}).") from None
+    if not isinstance(job, dict) or not _JOB_FIELDS <= set(job) <= _JOB_FIELDS | {"args"}:
+        raise JobRefused(f"The job block takes {', '.join(sorted(_JOB_FIELDS))} and optional args, nothing else.")
+    for key in ("entrypoint", "analysis"):
+        path = job[key]
+        if not (isinstance(path, str) and path.endswith(".py") and _REL_PATH.fullmatch(path)):
+            raise JobRefused(f"{key} must be a relative .py path inside the study.")
+        if path not in files:
+            raise JobRefused(f"{key} {path} does not exist in the study at the approved commit.")
+    args = job.get("args", {})
+    if not isinstance(args, dict) or not all(
+        _ARG_KEY.fullmatch(k)
+        and isinstance(v, (str, int, float))
+        and (not isinstance(v, float) or math.isfinite(v))
+        for k, v in args.items()
+    ):
+        raise JobRefused("args must be a flat object of strings, numbers and booleans.")
+    kind, count, minutes = job["instance_type"], job["instance_count"], job["max_runtime_minutes"]
+    if not isinstance(kind, str) or kind not in settings.instance_types:
+        raise JobRefused(f"instance_type {kind!r} is not allowed ({', '.join(sorted(settings.instance_types))}).")
+    for value, cap, label in (
+        (count, settings.max_instances, "instance_count"),
+        (minutes, settings.max_runtime_hours * 60, "max_runtime_minutes"),
+    ):
+        if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= cap:
+            raise JobRefused(f"{label} must be a whole number from 1 to {cap}.")
+    return job
+
+
+def _source_archive(files: dict[str, bytes], job: dict[str, Any]) -> bytes:
+    """``sourcedir.tar.gz``: the study files and the launcher, byte-identical for the same input."""
+    argv = [
+        part
+        for key, value in sorted(job.get("args", {}).items())
+        for part in (f"--{key}", value if isinstance(value, str) else json.dumps(value))
+    ]
+    plan = json.dumps([[job["entrypoint"], *argv], [job["analysis"]]])
+    members = {**files, LAUNCHER_NAME: _LAUNCHER.replace("__PLAN__", repr(plan)).encode()}
+    buf = io.BytesIO()
+    with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gz, tarfile.open(fileobj=gz, mode="w") as tar:
+        for name, data in sorted(members.items()):
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), 0o644
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def start_job(
+    gh: GitHubSettings, settings: JobSettings, client: Callable[[str], Any], *, pr_url: str, study: str, spec: str
+) -> dict[str, Any]:
+    """Check the approval and the spec, upload the code, and create the training job."""
+    match = _PR_URL.fullmatch(pr_url.strip())
+    if not match:
+        raise JobRefused("pr_url must look like https://github.com/<owner>/<repo>/pull/<number>.")
+    allowed = set(gh.allowed_owners)
+    if not allowed or not _target_allowed(f"{match[1]}/{match[2]}", allowed):
+        raise JobRefused(f"{match[1]}/{match[2]} is not a repository this deployment manages.")
+    study = study.strip().rstrip("/")
+    # The study becomes a tag value, which SageMaker caps at 256 characters.
+    if not (len(study) <= _MAX_TAG_VALUE and _REL_PATH.fullmatch(study)):
+        raise JobRefused(
+            f"study must be a relative directory in the repository, such as studies/<slug>, "
+            f"of at most {_MAX_TAG_VALUE} characters."
+        )
+    if not _SPEC.fullmatch(spec):
+        raise JobRefused("spec must be 1-16 characters of a-z, 0-9 and '-'.")
+    token = _get_token(gh, False)
+    if not token:
+        raise JobRefused("No GitHub token is configured.")
+
+    pr_path = f"/repos/{match[1]}/{match[2]}/pulls/{match[3]}"
+    repo, number, sha = _open_pr(pr_path, allowed, token)
+    name = f"{settings.tag}-{sha[:7]}-{spec}"
+    if not _JOB_NAME.fullmatch(name):
+        raise JobRefused(f"spec {spec!r} does not make a valid SageMaker job name.")
+    approver = _approver(repo, number, sha, token)
+    files = _study_files(_download(f"/repos/{repo}/tarball/{sha}", token), study)
+    job = _job_spec(files, spec, settings)
+    body = _source_archive(files, job)
+    code_key = f"code/{name}/sourcedir.tar.gz"
+    code_uri = f"s3://{settings.bucket}/{code_key}"
+    # The PR or its reviews may have changed during the reads above: check both again before
+    # the first write. The PR is read last, so a push during the review reads is caught too.
+    _approver(repo, number, sha, token, only=approver)
+    if _open_pr(pr_path, allowed, token) != (repo, number, sha):
+        raise JobRefused(f"{repo}#{number} changed while the job was prepared; start it again.")
+    client("s3").put_object(Bucket=settings.bucket, Key=code_key, Body=body)
+    sagemaker = client("sagemaker")
+    # Script mode, as the SageMaker Python SDK sends it: every hyperparameter value JSON-encoded.
+    hyperparameters = {
+        "sagemaker_program": LAUNCHER_NAME,
+        "sagemaker_submit_directory": code_uri,
+        "sagemaker_container_log_level": logging.INFO,
+        "sagemaker_job_name": name,
+        "sagemaker_region": sagemaker.meta.region_name,
+    }
+    tags = (settings.tag, repo, str(number), sha, study, spec, approver)
+    sagemaker.create_training_job(
+        TrainingJobName=name,
+        AlgorithmSpecification={"TrainingImage": settings.image, "TrainingInputMode": "File"},
+        RoleArn=settings.role_arn,
+        HyperParameters={k: json.dumps(v) for k, v in hyperparameters.items()},
+        OutputDataConfig={"S3OutputPath": f"s3://{settings.bucket}/jobs/"},
+        ResourceConfig={
+            "InstanceType": job["instance_type"],
+            "InstanceCount": job["instance_count"],
+            "VolumeSizeInGB": _VOLUME_GB,
+        },
+        StoppingCondition={"MaxRuntimeInSeconds": job["max_runtime_minutes"] * 60},
+        Tags=[{"Key": k, "Value": v} for k, v in zip(JOB_TAG_KEYS, tags, strict=True)],
+    )
+    logger.info("run_job started %s (%s#%d at %s, approved by %s)", name, repo, number, sha, approver)
+    return {
+        "job": name,
+        "sha": sha,
+        "approver": approver,
+        "spec": spec,
+        "instance": f"{job['instance_count']} x {job['instance_type']}",
+        "max_runtime_minutes": job["max_runtime_minutes"],
+        "code": code_uri,
+        "output": f"s3://{settings.bucket}/jobs/{name}/output/model.tar.gz",
+        "next": "Arm a check job to wake this conversation when the job ends; do not poll.",
+    }
+
+
+def _own_job(settings: JobSettings, job: str) -> str:
+    name = (job or "").strip()
+    if not (name.startswith(f"{settings.tag}-") and _JOB_NAME.fullmatch(name)):
+        raise JobRefused(f"Only this deployment's jobs ({settings.tag}-*) can be read or stopped.")
+    return name
+
+
+def _result(status: str, text: str) -> dict[str, Any]:
+    return {"status": status, "content": [{"text": text}]}
+
+
+def make_run_job(gh: GitHubSettings, settings: JobSettings, client: Callable[[str], Any]) -> Any:
+    """Return the tool; ``client(service)`` yields a boto3 client (``s3``, ``sagemaker``)."""
+    from botocore.exceptions import ClientError
+    from strands import tool
+
+    @tool(name=RUN_JOB_TOOL_NAME)
+    def run_job(
+        action: str, pr_url: str = "", study: str = "", spec: str = "primary", job: str = ""
+    ) -> dict[str, Any]:
+        """Start, check or stop a study's preregistered SageMaker training job.
+
+        ``start`` runs the ``job <spec>`` block of ``<study>/PREREG.md`` at the PR's head commit. A
+        repository admin or maintainer must have approved that exact commit, and no maintainer's
+        latest review may request changes. Each (commit, spec) pair runs once. After a start, arm a
+        check job to wait for the end instead of polling.
+
+        Args:
+            action: start | status | stop.
+            pr_url: For start: the study PR, https://github.com/<owner>/<repo>/pull/<number>.
+            study: For start: the study directory in the repository, e.g. studies/<slug>.
+            spec: For start: the job spec name in PREREG.md.
+            job: For status and stop: the job name that start returned.
+        """
+        verb = (action or "").strip().lower()
+        try:
+            if verb == "start":
+                out = start_job(gh, settings, client, pr_url=pr_url, study=study, spec=spec)
+            elif verb == "status":
+                name = _own_job(settings, job)
+                d = client("sagemaker").describe_training_job(TrainingJobName=name)
+                end = d.get("TrainingEndTime")
+                out = {
+                    "job": name,
+                    "status": d.get("TrainingJobStatus"),
+                    "secondary_status": d.get("SecondaryStatus"),
+                    "failure_reason": d.get("FailureReason"),
+                    "end_time": end.isoformat() if end else None,
+                    "output": (d.get("ModelArtifacts") or {}).get("S3ModelArtifacts"),
+                }
+            elif verb == "stop":
+                name = _own_job(settings, job)
+                client("sagemaker").stop_training_job(TrainingJobName=name)
+                out = {"job": name, "stopping": True}
+            else:
+                raise JobRefused("action must be start, status or stop.")
+        except JobRefused as e:
+            return _result("error", str(e))
+        except urllib.error.HTTPError as e:
+            return _result("error", f"GitHub answered HTTP {e.code}; nothing was started.")
+        except ClientError as e:
+            error = e.response.get("Error", {})
+            if error.get("Code") == "ResourceInUse":
+                return _result("error", "That job already exists: each (commit, spec) pair runs once.")
+            return _result("error", f"AWS refused the call ({error.get('Code')}): {error.get('Message')}")
+        except Exception as e:  # noqa: BLE001 - a malformed answer is reported, never raised
+            logger.warning("run_job %s failed", verb, exc_info=True)
+            return _result("error", f"run_job {verb} failed ({type(e).__name__}); check status first.")
+        return _result("success", json.dumps(out))
+
+    return run_job
