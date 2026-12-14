@@ -101,6 +101,9 @@ class FakeGitHub:
         self.paths: list[str] = []
         # Runs after the archive download: GitHub changing between the tool's two reads.
         self.after_download: Any = lambda g: None
+        # Runs while GitHub answers the n-th review-list request (counting from 1).
+        self.during_review_read: Any = lambda g, n: None
+        self.review_reads = 0
 
     def rest(self, method: str, path: str, token: str, **_: Any) -> Any:
         assert method == "GET" and token == "ghp_test"
@@ -108,7 +111,10 @@ class FakeGitHub:
         if path == f"/repos/{REPO}/pulls/7":
             return self.pr
         if path.startswith(f"/repos/{REPO}/pulls/7/reviews?"):
-            return self.reviews
+            self.review_reads += 1
+            reviews = list(self.reviews)
+            self.during_review_read(self, self.review_reads)
+            return reviews
         login = path.removeprefix(f"/repos/{REPO}/collaborators/").removesuffix("/permission")
         if login in self.roles:
             return {"permission": "write", "role_name": self.roles[login]}
@@ -236,6 +242,25 @@ def test_a_change_on_github_before_the_upload_starts_nothing(
     status, text = _start(aws)
     assert status == "error" and message in text, text
     assert aws[0].puts == []  # and no CreateTrainingJob: the stubber has no response queued
+
+
+def test_race_a_push_during_the_second_review_read_starts_nothing(
+    github: FakeGitHub, aws: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round-2 review: the head moves while GitHub answers the final review-list request. The
+    old approval still matches the old SHA, so only reading the PR last catches the push."""
+    creates: list[Any] = []
+    monkeypatch.setattr(aws[1], "create_training_job", lambda **kw: creates.append(kw))
+
+    def push(g: FakeGitHub, n: int) -> None:
+        if n == 2:
+            g.pr.update(head={"sha": OTHER_SHA})
+
+    github.during_review_read = push
+    status, text = _start(aws)
+    assert status == "error" and "changed while the job was prepared" in text, text
+    assert github.review_reads == 2 and github.paths[-1] == f"/repos/{REPO}/pulls/7"
+    assert aws[0].puts == [] and creates == []  # zero S3 puts, zero CreateTrainingJob calls
 
 
 def test_launcher_runs_the_analysis_only_after_the_entrypoint_succeeds(tmp_path: Any) -> None:
