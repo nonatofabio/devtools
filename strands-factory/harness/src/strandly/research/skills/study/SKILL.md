@@ -112,27 +112,28 @@ row that matches:
 
    Print each run file you will cite. `verdicts.json` must hold every PREREG.md hypothesis, a valid
    verdict and the frozen rule. A failed or stopped job, or a malformed `verdicts.json`, gives no
-   verdict: post the reason and ask the PI. A fix needs a new commit, a new approval and new jobs,
-   and RESULTS.md records it as a deviation.
-7. **RESULTS.md and FINDINGS.md.** Re-clone the branch. Any commit after the approved SHA is a
-   deviation. Write `studies/<slug>/RESULTS.md` from
+   verdict. For the deciding spec, post the reason, ask the PI, and stop: a fix needs a new commit,
+   a new approval and new jobs, and RESULTS.md records it as a deviation. For another spec,
+   RESULTS.md reports the failure.
+7. **RESULTS.md and FINDINGS.md.** Clone the branch again, since the sandbox may be fresh. Any
+   commit after the approved SHA is a deviation. Write `studies/<slug>/RESULTS.md` from
    `skills/research-intake/assets/templates/RESULTS.md`, only from the printed files.
    - Every number names its source, as `` (`<job>` `verdicts.json`) `` or
      `` (`<job>` `runs/<file>`) ``. The verdicts come from `primary`, or from the spec PREREG.md
      names as deciding. Report every other spec's verdicts beside them and state a disagreement
      plainly. Exploratory results hold only extra readings of the run files, never pilot numbers.
    - Add one FINDINGS.md row per hypothesis, from the template when the file is missing: the next
-     free `F<n>`, the hypothesis as a claim, the status equal to the verdict, the estimate, the
-     interval, `` `<output>` (`<job>`) `` as evidence, and `#<PR>`. A negative result gets its row
+     free `F<n>`, the hypothesis as a claim, the status equal to the verdict, the estimate as the
+     effect, the interval, `` `<output>` (`<job>`) `` as evidence, and `#<PR>`. A negative result gets its row
      the same way.
    - Commit only these two files and push. `git diff --name-only <approved-sha> HEAD` must list
      nothing else, or RESULTS.md records each other path as a deviation.
 8. **Review and merge request.** Load `research-review` with `skills` and run it on the PR. Tell
    it the approved SHA, that the head moved only by RESULTS.md and FINDINGS.md, and each job's
    evidence URI. Fix its findings in those two files. A finding in the frozen plan or code goes to
-   the PI as a deviation. Then post one comment that mentions the approver, states each verdict, links
-   the review, and asks the PI to merge. Leave the review check armed: later comments wake you,
-   and it ends when the PR is merged or closed.
+   the PI as a deviation. Then post one comment that mentions the approver, states each verdict,
+   links the review, and asks the PI to merge. Leave the review check armed: later comments wake
+   you, and it ends when the PR is merged or closed.
 
 No `run_job` tool means this deployment has no research jobs: do steps 1-4 and say so. No
 `schedule` tool, or a refusal from it: say what you wait for and stop. The requester resumes the
