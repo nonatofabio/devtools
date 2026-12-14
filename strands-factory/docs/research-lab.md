@@ -5,7 +5,7 @@ description: "Run a Strands Factory deployment as an applied-science lab: GitHub
 
 # Research lab
 
-A research lab is a Strands Factory deployment that selects the research skill pack, `strandly.research`. The agent then works as a research colleague for a principal investigator (PI) and their team. It scopes research questions, decides which ones deserve a study, and keeps exploratory work apart from confirmatory evidence. Every surface works as before: the portal, the CLI, Slack, GitHub `@mentions`, and schedules.
+A research lab is a Strands Factory deployment that selects the research skill pack, `strandly.research`. The pack's skills serve a principal investigator (PI) and their team. They scope research questions, decide which ones deserve a study, and keep exploratory work apart from confirmatory evidence. Every surface works as before: the portal, the CLI, Slack, GitHub `@mentions`, and schedules.
 
 ## GitHub is the lab
 
@@ -65,6 +65,8 @@ Add the pack to the deployment's profile:
 ```
 
 The pack ships in the `strands-factory` wheel, so there is nothing else to install. [`infra/example-lab-profile.json`](../infra/example-lab-profile.json) is a complete example: it is the example profile from [Deploy your own](deploy.md) with a lab identity, a lab client command, and the pack. Deploy it as that page describes. List the program repositories in `identity.managed_repositories`, because the skills post only on repositories the deployment manages.
+
+The pack also provides the lab persona, `strandly.research:persona`: a candid research colleague that replaces the Strands-specific persona text in the system prompt. A profile selects it with the `persona` key, which comes with [PR #2](https://github.com/nonatofabio/devtools/pull/2). Until then, `skill_packs` adds the research skills only, and the agent keeps the default persona.
 
 ## Check it locally
 
