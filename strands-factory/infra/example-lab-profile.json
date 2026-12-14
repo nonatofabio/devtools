@@ -1,0 +1,28 @@
+{
+  "identity": {
+    "display_name": "Example lab",
+    "github_login": "example-lab",
+    "mention_handle": "example-lab",
+    "managed_repositories": [],
+    "allowed_orgs": []
+  },
+  "deployment": {
+    "name": "example-lab",
+    "environment": "preview",
+    "account": "111111111111",
+    "region": "us-west-2",
+    "secret_references": {
+      "config": "arn:aws:secretsmanager:us-west-2:111111111111:secret:example/preview/config-AbCdEf"
+    }
+  },
+  "context": {
+    "sandbox_bedrock_grants": "false"
+  },
+  "skill_packs": ["strandly.research:skills"],
+  "deployment_extensions": [],
+  "client": {
+    "command": "strandly-example-lab",
+    "portal_url": "https://portal.example.com",
+    "default_org": "example-org"
+  }
+}
