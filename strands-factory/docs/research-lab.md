@@ -56,7 +56,7 @@ The built-in skills stay available, so the same deployment can still review code
 
 `research-review` runs its methods pass on the `outside` subagent model tier, a model family other than the default one. When the deployment configures no `outside` tier, that pass runs on `advanced`, and the review says so.
 
-`research-review` also works before the PI approves a study. It then reviews PREREG.md at the pull request's head as a proposed plan and reports `Freeze: not approved`. A missing approval is not a finding. The skill posts its review as a comment and never submits an approving review, because only the PI's approval freezes a study.
+`research-review` finds the freeze: the most recent maintainer approval of the head or an earlier commit of the pull request, with only the study's RESULTS.md and FINDINGS.md changed since. So the freeze survives the results commit. `research-review` also works before the PI approves a study. It then reviews PREREG.md at the pull request's head as a proposed plan and reports `Freeze: not approved`. A missing approval is not a finding. The skill posts its review as a comment and never submits an approving review, because only the PI's approval freezes a study.
 
 `replicate` picks its verdict from a table in its skill file, so each outcome has exactly one verdict. Only runs at the paper's scale decide. A reduced-scale run is reported as an exploratory probe and never changes the verdict. Two verdicts need no run at all. A claim with no number, or with no reported spread and no tolerance in the request, gets `Insufficient information`. A claim that no path can run at paper scale within the sandbox cap gets `Needs a preregistered study`, with the cost arithmetic. A paper without published code goes straight to the reimplementation, which then decides alone.
 
@@ -69,11 +69,17 @@ The `study` skill carries one accepted question to a merge request. It works ove
 1. **Plan and code.** The agent writes `studies/<slug>/PREREG.md` from the template, with one decision rule per hypothesis and a `job primary` block. It writes the entrypoint and the analysis script.
 2. **Pilot.** The agent runs a small exploratory pilot in its sandbox to size the study. Pilot numbers go in the PR description, never in RESULTS.md or FINDINGS.md.
 3. **Approval.** The agent opens the study PR on branch `study/<slug>`, asks the PI for a review, and arms a check job on the PR.
-4. **Jobs.** When the PI approves the head commit, the agent starts every job spec with `run_job` before any new commit. It posts one comment that names each job, then arms a check job that calls `job_status`.
+4. **Jobs.** When the PI approves the head commit, the agent starts every job spec with `run_job` before any new commit. It arms a check job that calls `job_status`, then posts one comment that names each job.
 5. **Results.** When every job has ended, the agent downloads each job's `model.tar.gz` in the sandbox. It writes RESULTS.md and one FINDINGS.md row per hypothesis from `verdicts.json` and the run files only.
 6. **Review and merge.** The agent runs `research-review` on the PR and asks the PI to merge. It never approves or merges.
 
 After the approval, only RESULTS.md and FINDINGS.md may change. Any other change is a deviation that RESULTS.md records. A change to the plan or the code needs a new approval and new jobs, because each commit and spec pair runs once. A negative or inconclusive result gets its FINDINGS.md row and merges like any other.
+
+RESULTS.md reports every job spec's verdict. By default, a FINDINGS.md status is the verdict every spec gives, and `inconclusive` when the specs disagree. The estimate and interval come from `primary`. A PREREG.md can freeze another rule for combining the specs.
+
+The check that waits for the jobs lasts as long as the longest job's runtime cap plus one day, at most 14 days. So the skill refuses a job block whose runtime cap is above 13 days. When a check fires as soon as it is armed, for example because the PI already approved, the agent handles the event in the same turn.
+
+A refresh study from `baseline-refresh` needs no triage, because its original study was accepted. Its PREREG.md starts with `Refresh of #<N> (<original slug>)`. The agent checks that it differs from the original only in version pins, and starts at the pilot. Its RESULTS.md gets a `## Refresh comparison` section that marks each changed status `⚠ changed`. Old FINDINGS.md rows never change: a refresh adds new rows that name the old ones.
 
 The skill needs the `run_job` tool and check jobs, as [Research jobs](research-jobs.md) describes. Without `run_job`, the agent stops after it opens the PR and says so.
 

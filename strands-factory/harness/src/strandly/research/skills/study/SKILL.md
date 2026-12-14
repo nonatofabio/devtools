@@ -4,10 +4,10 @@ description: >
   Run an accepted research question as a preregistered study PR: PREREG.md and code, an
   exploratory pilot, the PI's approval at the head commit, confirmatory `run_job` jobs, check-job
   waits, RESULTS.md and FINDINGS.md from the job evidence only, research-review, and a merge
-  request. TRIGGER on "run a study", "preregister this", a research-triage accept, or a wake-up
-  from a `study` check job. SKIP before a question is accepted (research-intake,
-  research-triage), for reviewing a study (research-review), and for checking a paper
-  (replicate).
+  request. TRIGGER on "run a study", "preregister this", a research-triage accept, a
+  baseline-refresh PR, or a wake-up from a `study` check job. SKIP before a question is accepted
+  (research-intake, research-triage), for reviewing a study (research-review), and for checking a
+  paper (replicate).
 allowed-tools: shell read write edit use_github run_job schedule skills
 ---
 
@@ -31,37 +31,53 @@ a gate.
   in RESULTS.md or FINDINGS.md.
 - Every RESULTS.md and FINDINGS.md number comes from a `verdicts.json` or run file you downloaded
   and printed in this conversation.
-- Never approve, merge, or push to the default branch.
+- Never edit an existing FINDINGS.md row. Never approve, merge, or push to the default branch.
 
 ## Where you are
 
 Each wake-up is a new turn. Load this skill again with `skills`, read the PR once via
-`use_github` (state, head SHA, reviews with their commits, comments, files), and take the first
-row that matches:
+`use_github` (state, head SHA, reviews with their commits, comments, files, description), and take
+the first row that matches:
 
 | The PR shows | Next |
 |---|---|
 | Merged or closed | Say so and stop. The review check has ended itself. |
 | `studies/<slug>/RESULTS.md` among its files | Step 8: answer new review comments |
-| Your **Confirmatory jobs** comment | Step 6 if the jobs check reported every job ended. Otherwise answer new comments, commit nothing, and end the turn |
+| Your **Confirmatory jobs** comment | Step 6 if `run_job` `status` shows every job ended. Otherwise answer new comments, commit nothing, and end the turn |
 | An APPROVED review at the head SHA | Step 5 |
+| A refresh PR (PREREG.md starts `Refresh of #<N>`) with no **Pilot (exploratory)** section | Step 1's refresh entry, then step 3 |
 | Anything else | Step 4: answer new review comments, then end the turn |
+
+On a person's turn, first check `schedule(action="list")`: re-arm the check this stage waits on
+(step 4 or 5) if it is gone, for example after it expired. A wake-up that says its check expired
+cannot re-arm: report where the study stands, and ask the requester to ask again here.
 
 ## Procedure
 
-1. **Plan.** Start only from a `research-triage` accept (in this conversation or on the issue) or
-   the PI's own request. Otherwise say that triage comes first, and stop. Read the issue and its
-   proposal, `AGENDA.md` and `FINDINGS.md`. Clone the program repository in the sandbox and branch
-   `study/<slug>` from the default branch, where `<slug>` is a few lowercase words joined by
-   hyphens. Write `studies/<slug>/PREREG.md` from
+1. **Plan.** Start only from a `research-triage` accept (in this conversation or on the issue),
+   the PI's own request, or a refresh PR (below). Otherwise say that triage comes first, and
+   stop. Read the issue and its proposal, `AGENDA.md` and `FINDINGS.md`. Clone the program
+   repository in the sandbox and branch `study/<slug>` from the default branch, where `<slug>` is
+   a few lowercase words joined by hyphens. Write `studies/<slug>/PREREG.md` from
    `skills/research-intake/assets/templates/PREREG.md`: the question, hypotheses H1..Hn with one
-   decision rule each in a form the analysis computes, the design, the data and licence, the
-   analysis plan, the budget, and a `job primary` block. Add a `job replication` block with other
-   seeds when a reproducibility run is worth its cost.
+   decision rule each in a form the analysis computes, the rule that combines the specs, the
+   design, the data and licence, the analysis plan, the budget, and a `job primary` block. Add a
+   `job replication` block with other seeds when a reproducibility run is worth its cost.
    - Each block is strict JSON with the template's fields. Use the instance type the PI or
      AGENDA.md names, else `ml.m5.xlarge`. Keep `instance_count` at 1 and `max_runtime_minutes`
      at most 1440 unless the PI names higher caps. Those are the deployment defaults, and a block
      that `run_job` refuses after the approval costs a new commit and a new approval.
+   - Refuse any `max_runtime_minutes` above 18720 (13 days), even when the PI asks, and say why:
+     a check waits at most 14 days, so a longer job could end with no one woken to read it.
+
+   **Refresh entry.** A refresh PR from `baseline-refresh` needs no triage, because its original
+   study was accepted. Its PREREG.md's first line is `Refresh of #<N> (<original slug>)`. Check
+   that #<N> is a merged PR that added `studies/<original slug>/`, and that
+   `diff -r studies/<original slug> studies/<slug>` on the PR branch shows only that line, version
+   pins and the missing RESULTS.md. Anything else: tell the requester and stop. Otherwise the copy
+   is the plan and the code, and its review check is armed. Run step 3, add the
+   **Pilot (exploratory)** section to the PR description, and wait as step 4 says. A pilot that
+   fails on the new version: report it on the PR and stop, since a refresh changes only pins.
 2. **Code.** The entrypoint takes its block's `args` as `--key value`, fetches public data pinned
    by version or generates its own, and writes raw run files under `$SM_MODEL_DIR/runs/`. The
    analysis takes no arguments, reads `runs/`, applies exactly the PREREG.md rules, and writes
@@ -83,25 +99,39 @@ row that matches:
    section with its commands and numbers, and the ask: "An approving review at the head commit
    freezes PREREG.md and starts the jobs." The PI is the Owner in AGENDA.md, else the requester:
    request their review.
-   - Arm the review check below, say what you wait for, and end the turn:
-     `schedule(action="create", name="study <repo>#<n> review", check=<code>, when="rate(15 minutes)", expires_at="<ISO time 14 days from now>", max_fires=50)`.
+   - Arm the review check below for 14 days, say what you wait for, and end the turn. This
+     command prints a check's expiry for `<minutes>` of job runtime: now plus the minutes plus one
+     day, at most 14 days. For the review check, pass 18720.
+
+     ```bash
+     python3 -c 'import sys, datetime as d; m = min(int(sys.argv[1]) + 1440, 20160); print((d.datetime.now(d.timezone.utc) + d.timedelta(minutes=m)).isoformat(timespec="seconds"))' <minutes>
+     ```
+
+     `schedule(action="create", name="study <repo>#<n> review", check=<code>, when="rate(15 minutes)", expires_at="<printed time>", max_fires=50)`.
      A check you arm from a wake-up, such as the jobs check, gets at most this one's remaining
      lifetime and wake-ups.
+   - When a `schedule` create result says `Its first run fired`, the event is already here: read
+     the PR again and take its row in this turn instead of ending it.
    - On a wake-up before the approval, answer the comments. A plan or code change is a new commit,
      and the PI approves the new head. Questions only the PI can answer go back to them.
 5. **Start the jobs (the approval wake-up).** Confirm via `use_github` an APPROVED review whose
    commit is the head SHA. In this turn and before any commit, `git fetch`, list the `job <spec>`
    blocks in `git show <sha>:studies/<slug>/PREREG.md`, and start each one:
    `run_job(action="start", pr_url="<PR URL>", study="studies/<slug>", spec="<spec>")`.
-   Each result's `sha` must equal the approved SHA. Keep its `job`, `output` and `approver`.
+   Each result's `sha` must equal the approved SHA. Keep its `job`, `output`, `approver` and
+   `max_runtime_minutes`.
    - A refusal starts nothing. No valid approval: reply and end the turn. A spec field or cap:
      tell the PI that the fix is a new commit and a new approval. "That job already exists": it
      started earlier, so take its name from that start's result.
-   - Post one PR comment that starts **Confirmatory jobs** and gives the SHA, the approver, and
-     each job's name, spec, instance, runtime cap and `output` URI. Add that a plan or code change
-     now needs a new approval and new jobs.
-   - Arm the jobs check below with every job name, then end the turn:
-     `schedule(action="create", name="study <repo>#<n> jobs", check=<code>, when="rate(15 minutes)")`.
+   - Arm the jobs check below with every job name, and the expiry that step 4's command prints for
+     the largest `max_runtime_minutes`:
+     `schedule(action="create", name="study <repo>#<n> jobs", check=<code>, when="rate(15 minutes)", expires_at="<printed time>")`.
+     The result reports the expiry it set, which the review check may have shortened.
+   - Post one PR comment that starts **Confirmatory jobs** and gives the SHA, the approver, each
+     job's name, spec, instance, runtime cap and `output` URI, and the jobs check's expiry. When
+     that expiry comes before the largest runtime cap ends, say that a person must ask again then.
+     Add that a plan or code change now needs a new approval and new jobs. End the turn, unless
+     the jobs check's first run fired (step 4): then every job has ended, so go on to step 6.
 6. **Evidence (the jobs wake-up).** For each job, call `run_job(action="status", job="<job>")`.
    When it completed, fetch its evidence into a scratch directory outside the checkout:
 
@@ -119,25 +149,53 @@ row that matches:
    commit after the approved SHA is a deviation. Write `studies/<slug>/RESULTS.md` from
    `skills/research-intake/assets/templates/RESULTS.md`, only from the printed files.
    - Every number names its source, as `` (`<job>` `verdicts.json`) `` or
-     `` (`<job>` `runs/<file>`) ``. The verdicts come from `primary`, or from the spec PREREG.md
-     names as deciding. Report every other spec's verdicts beside them and state a disagreement
-     plainly. Exploratory results hold only extra readings of the run files, never pilot numbers.
+     `` (`<job>` `runs/<file>`) ``. Report every spec's verdict, estimate and interval.
+     Exploratory results hold only extra readings of the run files, never pilot numbers.
+   - Combine the specs by PREREG.md's rule. The default rule: a hypothesis's status is the verdict
+     every spec gives, and `inconclusive` when any spec differs or gives none. Its estimate and
+     interval come from the deciding spec (`primary` unless PREREG.md names another). For the
+     default rule, run this with the deciding spec's file first, then every other spec's file,
+     even a failed job's missing one:
+
+     ```bash
+     python3 - <dir>/<deciding job>/verdicts.json <dir>/<other job>/verdicts.json <<'EOF'
+     import json, sys
+     def load(path):
+         try:
+             return json.load(open(path))["hypotheses"]
+         except (OSError, ValueError, KeyError):
+             return {}
+     deciding, *others = [load(p) for p in sys.argv[1:]]
+     for h, v in deciding.items():
+         same = all(o.get(h, {}).get("verdict") == v["verdict"] for o in others)
+         print(h, v["verdict"] if same else "inconclusive", v["estimate"], v["interval"])
+     EOF
+     ```
+
    - Add one FINDINGS.md row per hypothesis, from the template when the file is missing: the next
-     free `F<n>`, the hypothesis as a claim, the status equal to the verdict, the estimate as the
-     effect, the interval, `` `<output>` (`<job>`) `` as evidence, and `#<PR>`. A negative result gets its row
-     the same way.
+     free `F<n>`, the hypothesis as a claim, the combined status, the deciding spec's estimate as
+     the effect and its interval, `` `<output>` (`<job>`) `` for every job as evidence, and
+     `#<PR>`. A negative result gets its row the same way. List each `H<n> → F<m>` in RESULTS.md.
+   - **A refresh** (PREREG.md's first line is `Refresh of #<N> (<original slug>)`): add the
+     template's `## Refresh comparison` section. For each hypothesis it gives the original
+     FINDINGS.md row (the row with Study `#<N>` that the original RESULTS.md lists for it), that
+     row's status, effect and interval, the new status, and `⚠ changed` when the status differs.
+     Start each new row's claim with `Refresh of <F ID>:`. The old rows stay as they are.
    - Commit only these two files and push. `git diff --name-only <approved-sha> HEAD` must list
-     nothing else, or RESULTS.md records each other path as a deviation.
+     nothing else, or RESULTS.md records each other path as a deviation, and
+     `git diff <approved-sha> HEAD -- FINDINGS.md` must remove no line.
 8. **Review and merge request.** Load `research-review` with `skills` and run it on the PR. Tell
    it the approved SHA, that the head moved only by RESULTS.md and FINDINGS.md, and each job's
-   evidence URI. Fix its findings in those two files. A finding in the frozen plan or code goes to
-   the PI as a deviation. Then post one comment that mentions the approver, states each verdict,
-   links the review, and asks the PI to merge. Leave the review check armed: later comments wake
-   you, and it ends when the PR is merged or closed.
+   evidence URI. Its TL;DR must say `Freeze: approved at <approved SHA>`. Anything else means
+   the head moved by more than the results: find out why before you go on. Fix its findings in
+   RESULTS.md and FINDINGS.md. A finding in the frozen plan or code goes to the PI as a deviation.
+   Then post one comment that mentions the approver, states each verdict (and each `⚠ changed`
+   row for a refresh), links the review, and asks the PI to merge. Leave the review check armed:
+   later comments wake you, and it ends when the PR is merged or closed.
 
 No `run_job` tool means this deployment has no research jobs: do steps 1-4 and say so. No
 `schedule` tool, or a refusal from it: say what you wait for and stop. The requester resumes the
-study by asking again in this conversation, and so does a wake-up that says the check expired.
+study by asking again in this conversation.
 
 End each turn with the PR link, what you did, and what you wait for.
 
