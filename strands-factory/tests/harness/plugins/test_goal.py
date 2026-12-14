@@ -14,6 +14,8 @@ import pytest
 from pydantic import ValidationError
 
 from strandly.plugins.goal import (
+    CRITIC_SYSTEM_PROMPT,
+    GRADED_CRITIC_SYSTEM_PROMPT,
     CriticEvaluation,
     GradedCriticEvaluation,
     _active_skill_goals_section,
@@ -92,6 +94,7 @@ async def test_critic_gets_actor_tools_sandbox_and_skills(patch_critic):
     assert set(t for t in agent.tool_registry.registry.values()) == set(built["tools"])
     # Structured verdict + the critic system prompt.
     assert built["structured_output_model"] is CriticEvaluation
+    assert built["system_prompt"] is CRITIC_SYSTEM_PROMPT
     # The actor's system prompt (and thus its skills listing) is in the critic's input.
     assert "<available_skills/>" in FakeCritic.last_prompt
 
@@ -133,6 +136,21 @@ async def test_critic_infra_failure_accepts(monkeypatch):
     validate = _make_critic_validator("g")
     outcome = await validate({"role": "assistant", "content": []}, FakeHostAgent("sp"))
     assert outcome.passed is True
+
+
+@pytest.mark.asyncio
+async def test_the_critic_never_gets_run_job(patch_critic):
+    # run_job starts paid work: the critic keeps every other actor tool but not that one.
+    FakeCritic.next_verdict = CriticEvaluation(verdict="PASS", reason="ok")
+    agent = FakeHostAgent("sp")
+    run_job = object()
+    agent.tool_registry.registry = {**agent.tool_registry.registry, "run_job": run_job}
+
+    await _make_critic_validator("g")({"role": "assistant", "content": []}, agent)
+
+    tools = FakeCritic.last["tools"]
+    assert run_job not in tools
+    assert set(tools) == {t for n, t in agent.tool_registry.registry.items() if n != "run_job"}
 
 
 def test_build_goal_loop_uses_validator_not_string():
@@ -231,10 +249,73 @@ async def test_engaged_skill_goals_make_the_critic_grade(patch_critic, monkeypat
     assert model.model_json_schema()["properties"]["verdict"]["enum"] == ["PASS", "RETRY"]
     with pytest.raises(ValidationError):
         model(verdict="BYPASS", reason="a summary")
+    assert FakeCritic.last["system_prompt"] is GRADED_CRITIC_SYSTEM_PROMPT
     assert "CITE_EVERY_ITEM" in FakeCritic.last_prompt
-    assert "Rule 1 does not apply" in FakeCritic.last_prompt
+    assert "grade the work even if it is a summary" in FakeCritic.last_prompt
     assert "non-verifiable per rule 1" not in FakeCritic.last_prompt
     assert outcome.passed is False and outcome.feedback == "fix X"
+
+
+def test_the_graded_system_prompt_drops_bypass_and_names_the_strict_model():
+    assert "BYPASS" not in GRADED_CRITIC_SYSTEM_PROMPT
+    assert "Return ONLY the GradedCriticEvaluation structured output" in GRADED_CRITIC_SYSTEM_PROMPT
+    assert "## 1. Verify claims with tools" in GRADED_CRITIC_SYSTEM_PROMPT
+    # The no-goals prompt keeps rule 1 and the original verdict line.
+    assert "## 1. BYPASS non-verifiable asks" in CRITIC_SYSTEM_PROMPT
+    assert "Return ONLY the CriticEvaluation structured output." in CRITIC_SYSTEM_PROMPT
+
+
+class _BoomCritic:
+    def __init__(self, **kwargs):
+        raise RuntimeError("throttled")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        ("raise", "the critic failed"),
+        (None, "the critic returned no valid verdict"),
+        (CriticEvaluation(verdict="BYPASS", reason="a summary"), "the critic returned no valid verdict"),
+    ],
+)
+async def test_with_goals_a_critic_that_cannot_grade_does_not_accept(
+    patch_critic, monkeypatch, caplog, failure, reason
+):
+    import strands
+
+    if failure == "raise":
+        monkeypatch.setattr(strands, "Agent", _BoomCritic)
+    else:
+        FakeCritic.next_verdict = failure
+    agent = _AgentWithGoals(activated_now=["brief"], goals={"brief": "CITE_EVERY_ITEM"})
+
+    with caplog.at_level("WARNING", logger="strandly.plugins.goal"):
+        outcome = await _make_critic_validator("g")({"role": "assistant", "content": []}, agent)
+
+    assert outcome.passed is False
+    assert outcome.feedback.startswith(f"The goal check could not grade this attempt ({reason}).")
+    assert "Verify each active skill goal yourself with tools" in outcome.feedback
+    assert "state the evidence for each goal" in outcome.feedback
+    assert "skill goals are active, not accepting" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_failed_goal_lookup_grades_instead_of_bypassing(patch_critic, monkeypatch):
+    import strandly.skills.goals as goals_module
+
+    def boom(agent):
+        raise RuntimeError("state unreadable")
+
+    monkeypatch.setattr(goals_module, "engaged_skill_goals", boom)
+    FakeCritic.next_verdict = GradedCriticEvaluation(verdict="PASS", reason="ok")
+
+    outcome = await _make_critic_validator("g")({"role": "assistant", "content": []}, FakeHostAgent("sp"))
+
+    assert FakeCritic.last["structured_output_model"] is GradedCriticEvaluation
+    assert FakeCritic.last["system_prompt"] is GRADED_CRITIC_SYSTEM_PROMPT
+    assert "The engaged skills' goals could not be loaded." in FakeCritic.last_prompt
+    assert outcome.passed is True
 
 
 @pytest.mark.asyncio
@@ -248,8 +329,8 @@ async def test_without_engaged_skill_goals_the_critic_may_bypass(patch_critic):
     model = FakeCritic.last["structured_output_model"]
     assert model is CriticEvaluation
     assert model.model_json_schema()["properties"]["verdict"]["enum"] == ["BYPASS", "PASS", "RETRY"]
+    assert FakeCritic.last["system_prompt"] is CRITIC_SYSTEM_PROMPT
     assert "## Active skill goals" not in FakeCritic.last_prompt
-    assert "Rule 1 does not apply" not in FakeCritic.last_prompt
     assert outcome.passed is True
 
 
