@@ -1,21 +1,24 @@
 # Goals: replicate
 
-Verify with tools: the transcript, the `subagent` call, the posted comment, the re-run output.
+Verify with tools: the claim snapshot, the cost arithmetic, the transcript and the posted comment.
 
-- The claim was snapshotted once (paper link, table, number, reported spread, direction, setup,
-  compute) and passed verbatim; the oracle was stated before the first run and did not move.
-- The data check (public, licensed for the use, no personal data) is on record.
-- The `replicate/replicator` role ran as a `subagent` on the `advanced` tier, or the warm run is
-  disclosed with the reason. Skipping it is allowed only for no number in the claim, or a
-  paper-scale cost shown by arithmetic to be past the cap with no reduced scale to try.
-- The verdict is the first row of the verdict table in SKILL.md that matches the replicator's
-  SCALE, PATH A, PATH B and DIRECTION lines. Recompute it from those lines; a mismatch fails.
-- "Not replicated" shows a paper-scale run, and each path that did not run has its reason
-  (`not-provided`, `not-runnable`, `blocked` with the missing detail). A reduced-scale run never
-  yields "Replicated" or "Not replicated".
-- Every number in the comment appears in the deciding output, the paper or the cost arithmetic.
-  No invented run, seed or value.
-- Before posting, the orchestrator re-ran the deciding script and its output gave the same
-  verdict; a different output meant no comment.
+- The claim was snapshotted once (link, table, number, spread or stated tolerance, direction,
+  setup, compute) and passed verbatim. The oracle comes from the reported spread or the request's
+  tolerance, never one the agent chose, and it did not move.
+- The data check (public, licensed for the use, no personal data) is on record, and each path's
+  cost arithmetic was shown before any run.
+- The verdict is the one row of the verdict table in SKILL.md that matches. Recompute it from the
+  claim snapshot and the cost arithmetic, and from the replicator's PATH A and PATH B statuses
+  only when the replicator ran. A mismatch fails. A reduced-scale probe never changed the verdict.
+- Insufficient information and Needs a preregistered study: no re-run, and the short template.
+  Decided at step 5 → no replicator call, and the snapshot (no number, or no spread and no
+  tolerance) or the arithmetic (no path fits the cap) shows why. Decided after the replicator
+  ran → its statuses show no completed path. Every number traces to the paper or the arithmetic.
+- Replicated, Partially replicated and Not replicated: the `replicate/replicator` role ran as a
+  `subagent` on `advanced` (or the warm run is disclosed), Path B was attempted whenever Path A
+  did not meet the oracle, and every result number appears in the deciding run's output. Before
+  posting, the orchestrator re-ran the deciding script and got the same statuses; different
+  statuses meant no comment.
+- No invented run, seed or value.
 - At most one comment, on a repository the deployment manages, labeled exploratory. No FINDINGS.md
   change, no contact with the authors' repository.
