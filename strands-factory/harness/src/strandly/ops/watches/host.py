@@ -2,8 +2,9 @@
 
 ``github_get`` reads the GitHub REST API for repositories the deployment manages, with the sandbox's
 git token (the agent's own token never reaches a check). ``pr_status`` is a compact snapshot of one
-pull request built on it. ``http_get`` fetches any public HTTPS URL without credentials. Every call
-is a GET, bounded in size and time, and one check makes at most :data:`MAX_REQUESTS` of them.
+pull request built on it. ``http_get`` fetches any public HTTPS URL without credentials. With a job
+prefix, ``job_status`` describes one of the deployment's SageMaker training jobs. Every call is a
+read, bounded in size and time, and one check makes at most :data:`MAX_REQUESTS` of them.
 
 GitHub answers are cached by ETag for the life of the Lambda container, and a ``304`` does not count
 against GitHub's rate limit, so an unchanged PR costs next to nothing. A rate-limit answer raises
@@ -13,8 +14,10 @@ against GitHub's rate limit, so an unchanged PR costs next to nothing. A rate-li
 from __future__ import annotations
 
 import asyncio
+import functools
 import ipaddress
 import json
+import re
 import socket
 import threading
 import time
@@ -69,6 +72,16 @@ class _EtagCache:
 
 
 _ETAGS = _EtagCache()
+
+# SageMaker's TrainingJobName pattern.
+_JOB_NAME = re.compile(r"[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}")
+
+
+@functools.cache
+def _sagemaker_client() -> Any:
+    import boto3
+
+    return boto3.client("sagemaker")
 
 
 class RateLimited(RuntimeError):
@@ -133,10 +146,14 @@ class Host:
         github_token: str | None,
         managed_owners: Iterable[str],
         now: Callable[[], datetime] | None = None,
+        job_prefix: str | None = None,
+        sagemaker: Callable[[], Any] | None = None,
     ) -> None:
         self._token = github_token or None
         self._owners = {o for o in managed_owners if o}
         self._now = now or (lambda: datetime.now(timezone.utc))
+        self._job_prefix = job_prefix or None
+        self._sagemaker = sagemaker or _sagemaker_client
         self.requests = 0
         self.github_requests = 0
         self.limited_until: datetime | None = None
@@ -157,12 +174,15 @@ class Host:
         return await asyncio.get_running_loop().run_in_executor(self._pool, fn, *args)
 
     def functions(self) -> dict[str, Any]:
-        return {
+        functions = {
             "github_get": self.github_get,
             "pr_status": self.pr_status,
             "http_get": self.http_get,
             "now": self.now,
         }
+        if self._job_prefix:
+            functions["job_status"] = self.job_status
+        return functions
 
     def _count(self) -> None:
         if self._closed:
@@ -303,6 +323,26 @@ class Host:
         clean = {str(k): str(v) for k, v in (headers or {}).items() if str(k).lower() != "authorization"}
         self._count()
         return await self._call(self._http_sync, url, clean)
+
+    def _describe_job(self, name: str) -> dict[str, Any]:
+        job = self._sagemaker().describe_training_job(TrainingJobName=name)
+        end = job.get("TrainingEndTime")
+        return {
+            "name": name,
+            "status": job.get("TrainingJobStatus"),
+            "secondary_status": job.get("SecondaryStatus"),
+            "failure_reason": job.get("FailureReason"),
+            "end_time": end.isoformat() if end else None,
+        }
+
+    async def job_status(self, name: str) -> dict[str, Any]:
+        """``{name, status, secondary_status, failure_reason, end_time}`` of one of this
+        deployment's training jobs (a name that starts with the job prefix)."""
+        prefix = self._job_prefix
+        if not (prefix and isinstance(name, str) and name.startswith(prefix) and _JOB_NAME.fullmatch(name)):
+            raise PermissionError(f"job_status reads only this deployment's training jobs ({prefix}*)")
+        self._count()
+        return await self._call(self._describe_job, name)
 
     def now(self) -> str:
         """The current UTC time as ``YYYY-MM-DDTHH:MM:SSZ``."""

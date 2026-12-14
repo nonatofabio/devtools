@@ -560,7 +560,9 @@ def make_schedule_tool(
         checks[{name,status,conclusion,id}], reviews[{id,author,state,submitted_at,commit}],
         comments[{id,author,created_at}], review_comments[{id,author,created_at,path,line,
         in_reply_to}]}``), ``await http_get(url, headers=None)`` (https GET of a public host,
-        ``{status, content_type, text}``) and ``now()``. Its last expression is the answer:
+        ``{status, content_type, text}``), ``now()`` and, with research jobs, ``await
+        job_status(name)`` (``{name, status, secondary_status, failure_reason, end_time}`` of a
+        job ``run_job`` started). Its last expression is the answer:
         ``None`` keeps waiting; ``{"fire": True, "summary": str, "state": dict, "done": True}``
         wakes you with ``summary``, keeps ``state`` (JSON, <=16 KB), ends the job when ``done``.
         It runs once when armed (a failing check is refused; its ``state`` is kept). Three errors

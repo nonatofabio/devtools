@@ -4,7 +4,7 @@
 Stacks are selected by context (``-c env=...``, ``-c secret_arn=...`` and so on): Data, Backend and
 Sandbox always synthesize; AgentRuntime, RuntimeIam and the trigger stacks (Ingress, Scheduler,
 Slack, Dashboard, RuntimeAccess, Monitoring, Audit) need the provisioned ids and built assets they
-reference. A materialized workspace's ``cdk.json`` (``strandly-package materialize``) supplies the
+reference. ResearchJobs is on only with ``-c research_jobs=true``. A materialized workspace's ``cdk.json`` (``strandly-package materialize``) supplies the
 profile's identity and deployment coordinates. See docs/deploy.md for the order and context keys.
 """
 
@@ -26,6 +26,7 @@ from stacks.ingress_stack import IngressStack
 from stacks.monitoring_stack import MonitoringStack
 from stacks.oidc_stack import OidcStack
 from stacks.provider_federation import load_provider_federation
+from stacks.research_jobs_stack import ResearchJobsStack
 from stacks.runtime_access_stack import RuntimeAccessStack
 from stacks.runtime_iam_stack import RuntimeIamStack
 from stacks.sandbox_stack import SandboxStack
@@ -147,6 +148,8 @@ backend = BackendStack(
 # can't be modified while imported, which deadlocks a re-deploy of Data. Deriving from `naming`
 # keeps the lifecycle boundary (Data owns the table) without the export coupling. See DashboardStack.
 global_schedules_enabled = ctx_bool("schedules_enabled", True)
+# Research jobs (docs/research-jobs.md): the ResearchJobs stack, and job_status for check jobs.
+research_jobs = ctx_bool("research_jobs", False)
 # Active scheduled jobs the team holds across every surface (harness default 100 when unset).
 _cap = ctx("schedules_max_active")
 schedules_max_active = int(_cap) if _cap not in (None, "") else None
@@ -216,6 +219,7 @@ if runtime_arn:
         secret_arn=ctx("secret_arn"),
         poller_asset=ctx("poller_asset"),
         all_enabled=global_schedules_enabled,
+        research_jobs=research_jobs,
         env=env,
     )
 
@@ -308,6 +312,13 @@ SandboxStack(
     # this stack owns, + an EC2 capacity provider, a persistent EBS workspace per session).
     env=env,
 )
+
+# The evidence bucket, the SageMaker job role and the agent's and sandbox's grants. It attaches to
+# their roles by name, so deploy it after the AgentRuntime and Sandbox stacks.
+if research_jobs:
+    ResearchJobsStack(
+        app, naming.stack("ResearchJobs"), naming=naming, image=ctx("research_jobs_image") or "", env=env
+    )
 
 # AgentRuntime: the AGENT runtime on the AgentCore microVM (the code-zip runtime + its exec role).
 # No flag: it is synthesized whenever its inputs are in context — the Backend stack's

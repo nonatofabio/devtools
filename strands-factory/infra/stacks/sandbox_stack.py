@@ -196,7 +196,7 @@ class SandboxStack(Stack):
             # NOT `-sandbox-exec`: accounts that ran the former ``Strandly-SandboxIam-<env>`` stack
             # may still hold a role of that name, and CloudFormation does not adopt an existing
             # role (``EntityAlreadyExists`` rolls the deploy back). A distinct name never collides.
-            role_name=f"{naming.hyphen}-sandbox-runtime-exec",
+            role_name=naming.sandbox_exec_role,
             # AgentCore Runtime assumes the role on the sandbox's behalf. The two condition keys are
             # standard confused-deputy protection: only this account's resources, and only a runtime
             # whose ARN starts with this sandbox's name, may use it — so the role cannot be borrowed

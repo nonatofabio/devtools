@@ -409,7 +409,8 @@ def start_job(
         "max_runtime_minutes": job["max_runtime_minutes"],
         "code": code_uri,
         "output": f"s3://{settings.bucket}/jobs/{name}/output/model.tar.gz",
-        "next": "Arm a check job to wake this conversation when the job ends; do not poll.",
+        "next": f"Arm a check job on `await job_status({name!r})` to wake this conversation when "
+        "the job ends; do not poll.",
     }
 
 

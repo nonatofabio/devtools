@@ -17,8 +17,9 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from strandly.core import constants
+from strandly.core import config, constants
 from strandly.ops import metrics
+from strandly.tools import run_job
 
 _ROOT = Path(__file__).resolve().parents[1]
 _COMMON = _ROOT / "infra" / "stacks" / "common.py"
@@ -54,6 +55,10 @@ _MIRRORED = {
     "SANDBOX_MOUNT_PATH": constants.SANDBOX_MOUNT_PATH,
     "SANDBOX_IDLE_TIMEOUT_SECONDS": constants.SANDBOX_IDLE_TIMEOUT_SECONDS,
     "SANDBOX_MAX_LIFETIME_SECONDS": constants.SANDBOX_MAX_LIFETIME_SECONDS,
+    # Research jobs: IAM lets the agent tag a training job with exactly these keys, and the check
+    # runner's job_status reads its prefix from this variable.
+    "JOB_TAG_KEYS": run_job.JOB_TAG_KEYS,
+    "JOB_PREFIX_ENV": config.JOB_PREFIX,
 }
 
 

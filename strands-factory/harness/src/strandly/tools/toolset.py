@@ -205,5 +205,12 @@ __all__ = ["build_tools"]
 def _check_host(config: Config) -> Any:
     """The host functions a check job's first run gets when armed (the same as in the runner)."""
     from strandly.ops.watches.host import Host
+    from strandly.tools.run_job import aws_clients, job_settings
 
-    return Host(github_token=config.sandbox_git_token, managed_owners=config.github.allowed_owners)
+    jobs = job_settings(config)
+    return Host(
+        github_token=config.sandbox_git_token,
+        managed_owners=config.github.allowed_owners,
+        job_prefix=f"{jobs.tag}-" if jobs else None,
+        sagemaker=partial(aws_clients(config), "sagemaker"),
+    )

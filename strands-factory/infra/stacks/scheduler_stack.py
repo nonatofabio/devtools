@@ -25,6 +25,7 @@ from constructs import Construct
 
 from .common import (
     CHECK_RUNNER_TIMEOUT_S,
+    JOB_PREFIX_ENV,
     JOBS_RECONCILE_SCHEDULE,
     SINGLE_INVOKE_LAMBDA_TIMEOUT_S,
     Naming,
@@ -45,6 +46,7 @@ class SchedulerStack(Stack):
         secret_arn: str | None = None,
         poller_asset: str | None = None,
         all_enabled: bool = True,
+        research_jobs: bool = False,
         **kwargs: object,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -100,7 +102,7 @@ class SchedulerStack(Stack):
             enforce_ssl=True,
         )
         dlq.grant_send_messages(jobs_role)
-        runner = self._check_runner(naming, asset_path)
+        runner = self._check_runner(naming, asset_path, research_jobs)
         legacy_watches = self._legacy_watches(naming)
         self._retired_watcher_logs(naming)
 
@@ -250,9 +252,10 @@ class SchedulerStack(Stack):
             removal_policy=RemovalPolicy.RETAIN,
         )
 
-    def _check_runner(self, naming: Naming, asset_path: Path) -> lambda_.Function:
-        """Runs one check job's check in Monty for the invoker. Its role only writes logs: the
-        sandbox git token arrives in its event, and nothing else of the deployment reaches it."""
+    def _check_runner(self, naming: Naming, asset_path: Path, research_jobs: bool) -> lambda_.Function:
+        """Runs one check job's check in Monty for the invoker. Its role only writes logs (and, with
+        research jobs, describes this deployment's training jobs): the sandbox git token arrives in
+        its event, and nothing else of the deployment reaches it."""
         layer_dir, key = monty_layer_dir()
         layer = lambda_.LayerVersion(
             self,
@@ -285,6 +288,16 @@ class SchedulerStack(Stack):
                 resources=[log_group.log_group_arn],
             )
         )
+        environment = {"MONTY_BIN": MONTY_BIN}
+        if research_jobs:
+            # The job_status host function: this deployment's training jobs, nothing else.
+            role.add_to_policy(
+                iam.PolicyStatement(
+                    actions=["sagemaker:DescribeTrainingJob"],
+                    resources=[f"arn:aws:sagemaker:{self.region}:{self.account}:training-job/{naming.job_prefix}*"],
+                )
+            )
+            environment[JOB_PREFIX_ENV] = naming.job_prefix
         return lambda_.Function(
             self,
             "CheckRunnerFunction",
@@ -297,6 +310,6 @@ class SchedulerStack(Stack):
             layers=[layer],
             timeout=Duration.seconds(CHECK_RUNNER_TIMEOUT_S),
             memory_size=1024,
-            environment={"MONTY_BIN": MONTY_BIN},
+            environment=environment,
             log_group=log_group,
         )
