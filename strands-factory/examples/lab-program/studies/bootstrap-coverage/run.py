@@ -28,7 +28,8 @@ def percentile_interval(values: list[float]) -> tuple[float, float]:
 
 def bootstrap_means(sample: list[float], b: int, rng: random.Random) -> list[float]:
     """The means of ``b`` resamples of ``sample``, each drawn with replacement at full size."""
-    # fsum is correctly rounded, so a seed gives the same run files on every Python version.
+    # fsum is correctly rounded, so the means do not depend on summation order. The random
+    # module's algorithms may still change across Python versions.
     n = len(sample)
     return [math.fsum(rng.choices(sample, k=n)) / n for _ in range(b)]
 

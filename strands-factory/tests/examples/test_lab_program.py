@@ -3,7 +3,6 @@ valid ``verdicts.json`` with statistics that match published values."""
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import io
 import json
@@ -80,8 +79,12 @@ def test_the_launcher_runs_the_study_at_a_tiny_scale(tmp_path: Path) -> None:
     config = json.loads((model / "runs" / "config.json").read_text())
     assert (config["seed"], config["replications"], config["bootstrap"], config["n"]) == (1, 25, 40, 30)
     raw = (model / "runs" / "replications.jsonl").read_bytes()
-    # The same bytes on every Python version CI runs: a rerun of the job can be compared with cmp.
-    assert hashlib.sha256(raw).hexdigest() == "feb0f50545ea9b91ff37138499c353d8954b2e3708d6faf28a76047b92da88e2"
+    # A seed fixes the run files on one interpreter; another seed gives other files.
+    for seed, same in ((1, True), (2, False)):
+        again = tmp_path / f"again-{seed}"
+        argv = ["--seed", str(seed), "--replications", "25", "--bootstrap", "40"]
+        subprocess.run([sys.executable, "run.py", *argv], cwd=code, env={**env, "SM_MODEL_DIR": str(again)}, check=True)
+        assert ((again / "runs" / "replications.jsonl").read_bytes() == raw) is same
     rows = [json.loads(line) for line in raw.splitlines()]
     assert [row["rep"] for row in rows] == list(range(25))
     assert all(row["lower"] <= row["mean"] <= row["upper"] for row in rows)

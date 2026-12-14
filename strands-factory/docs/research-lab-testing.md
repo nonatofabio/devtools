@@ -248,17 +248,32 @@ The steps use the CLI. A GitHub `@mention` of the agent works the same way. List
    ```
 
    The `sha` tag must equal the approved SHA, and the `approver` tag must be your login. Each job should reach `Completed` well inside its 30-minute cap. Most of its time is the instance start and the image download.
-8. **Evidence.** The jobs check wakes the conversation once both jobs have ended. The agent downloads each `model.tar.gz` in its sandbox, then commits RESULTS.md and FINDINGS.md to the branch. Fetch the evidence yourself and check it. `<bucket>` is `STRANDLY_JOB_BUCKET`:
+8. **Evidence.** The jobs check wakes the conversation once both jobs have ended. The agent downloads each `model.tar.gz` in its sandbox, then commits RESULTS.md and FINDINGS.md to the branch. Fetch the evidence and the uploaded code yourself, and check them. `<bucket>` is `STRANDLY_JOB_BUCKET`, and `<approved-sha>` is the full SHA you approved:
 
    ```bash
    mkdir -p ~/evidence/primary && cd ~/evidence/primary
    aws s3 cp "s3://<bucket>/jobs/$JOB/output/model.tar.gz" . && tar xzf model.tar.gz
-   cat verdicts.json && wc -l runs/replications.jsonl
-   SM_MODEL_DIR=~/evidence/rerun python3 "$EXAMPLE/studies/bootstrap-coverage/run.py" --seed 1 --replications 10000 --bootstrap 2000
-   cmp runs/replications.jsonl ~/evidence/rerun/runs/replications.jsonl && echo "run files match"
+   aws s3 cp "s3://<bucket>/code/$JOB/sourcedir.tar.gz" . && mkdir -p code && tar xzf sourcedir.tar.gz -C code
+   for f in PREREG.md run.py analyze.py; do
+     git -C ~/lab-program show "<approved-sha>:studies/bootstrap-coverage/$f" | cmp - "code/$f" && echo "$f is frozen"
+   done
+   cat runs/config.json verdicts.json && wc -l < runs/replications.jsonl
+   mkdir -p recheck && cp -R runs recheck/ && SM_MODEL_DIR=recheck python3 code/analyze.py
+   python3 -c 'import json, math, sys
+   a, b = (json.load(open(p))["hypotheses"]["H1"] for p in sys.argv[1:])
+   assert a["verdict"] == b["verdict"] and a["estimate"] == b["estimate"]
+   assert all(math.isclose(x, y, abs_tol=1e-12) for x, y in zip(a["interval"], b["interval"]))
+   print("verdicts.json follows from the run files")' verdicts.json recheck/verdicts.json
    ```
 
-   `runs/replications.jsonl` must hold 10,000 lines. The local rerun takes about a minute, and its run file must match byte for byte on any Python 3.10 or later. That shows the job ran the frozen code with the frozen arguments. Repeat this with the `replication` job and `--seed 2`.
+   Expect these results:
+
+   - Three `is frozen` lines. The job ran the study files of the approved commit.
+   - `runs/config.json` holds the frozen arguments: seed 1, 10,000 replications, 2,000 resamples and n = 30.
+   - `wc` prints `10000`, one line per replication.
+   - The last line says that the frozen analysis, run again on the job's run files, gives the same verdict, estimate and interval.
+
+   Repeat this with the `replication` job, where `config.json` shows seed 2. Do not expect a rerun of `run.py` on your own machine to match the run files byte for byte. Python keeps the `random` module's algorithms stable across versions only for `random()`, so other versions may give other draws. Only a rerun in the same training image is a byte-for-byte check.
 9. **RESULTS.md and FINDINGS.md.** Check that only these two files changed after the approved commit:
 
    ```bash
