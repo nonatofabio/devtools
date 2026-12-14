@@ -83,6 +83,7 @@ Retention is set in code, not in the profile. Change `SESSION_RETENTION_DAYS`, `
 | Destination | What it receives | When |
 |---|---|---|
 | The model in `STRANDLY_MODEL` | The prompt, the conversation (with audio attachments, when the model accepts audio), and tool output | Every model call |
+| The model in `STRANDLY_MODEL_OUTSIDE` | An `outside` subagent's task, its role, and its tool output | Only when that key is set and the agent runs an `outside` subagent |
 | Anthropic, OpenAI, or Google Vertex AI | Whatever sandbox test code sends them | Only with `sandbox_provider_federation` set ([Direct model providers](operations.md#direct-model-providers)) |
 | Amazon Transcribe in the deployment's Region | Audio attachments | When a turn's model does not accept the attachment's audio format |
 | Amazon Bedrock AgentCore Web Search in the deployment's Region | The search queries the agent writes | When the model runs on Bedrock. The agent runtime calls `InvokeWebSearch` with its execution role; the sandbox has no grant. A model with its own search (OpenAI, Anthropic, Gemini) uses that provider's search instead |
