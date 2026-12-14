@@ -3,6 +3,7 @@ valid ``verdicts.json`` with statistics that match published values."""
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -78,7 +79,10 @@ def test_the_launcher_runs_the_study_at_a_tiny_scale(tmp_path: Path) -> None:
 
     config = json.loads((model / "runs" / "config.json").read_text())
     assert (config["seed"], config["replications"], config["bootstrap"], config["n"]) == (1, 25, 40, 30)
-    rows = [json.loads(line) for line in (model / "runs" / "replications.jsonl").read_text().splitlines()]
+    raw = (model / "runs" / "replications.jsonl").read_bytes()
+    # The same bytes on every Python version CI runs: a rerun of the job can be compared with cmp.
+    assert hashlib.sha256(raw).hexdigest() == "feb0f50545ea9b91ff37138499c353d8954b2e3708d6faf28a76047b92da88e2"
+    rows = [json.loads(line) for line in raw.splitlines()]
     assert [row["rep"] for row in rows] == list(range(25))
     assert all(row["lower"] <= row["mean"] <= row["upper"] for row in rows)
     h1 = json.loads((model / "verdicts.json").read_text())["hypotheses"]["H1"]
@@ -122,9 +126,9 @@ def test_percentile_interval_takes_the_prereg_order_statistics() -> None:
 
 
 def test_bootstrap_of_a_two_point_sample_follows_the_binomial() -> None:
-    """Resample means of fifteen 0s and fifteen 1s are Binomial(30, 1/2) / 30. Its 2.5% and 97.5%
-    quantiles are 10/30 and 20/30, with 40,000 resamples far from either neighbour."""
+    """Resample means of fifteen 0s and fifteen 1s are Binomial(30, 1/2) / 30, whose 2.5% and 97.5%
+    quantiles are 10/30 and 20/30. At 40,000 resamples both order statistics are 5 SDs clear."""
     run = _load("run")
     means = run.bootstrap_means([0.0] * 15 + [1.0] * 15, 40_000, random.Random(7))
-    assert abs(sum(means) / len(means) - 0.5) < 0.006
+    assert abs(sum(means) / len(means) - 0.5) < 0.002  # 4.4 standard errors
     assert run.percentile_interval(means) == (10 / 30, 20 / 30)

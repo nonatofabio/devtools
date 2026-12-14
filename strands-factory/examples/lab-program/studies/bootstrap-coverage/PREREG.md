@@ -50,8 +50,8 @@ If the true coverage is exactly 0.95, a false `supported` has probability about 
 
 ## Exploratory work so far
 
-A timing probe in the sandbox ran 1,000 replications of 2,000 resamples in about 5.6 seconds on
-one 2.9 GHz core (Python 3.12). It is exploratory and only sizes the budget below. The PR
+A timing probe ran 1,000 replications of 2,000 resamples in about 5.9 seconds on one 2.9 GHz
+core (Python 3.12). It is exploratory and only sizes the budget below. The PR
 description reports any pilot; none of it is evidence for H1.
 
 ## Jobs
@@ -71,7 +71,7 @@ description reports any pilot; none of it is evidence for H1.
 ## Budget
 
 - Work per job: R x B = 10,000 x 2,000 = 20 million resamples of 30 values each.
-- Time per job: 20 million x 2.8 microseconds (the probe's rate) = 56 seconds. A slower instance
+- Time per job: 20 million x 2.9 microseconds (the probe's rate) = 58 seconds. A slower instance
   core may take three times as long, so expect under 3 minutes of compute.
 - Cap: 2 jobs x 1 x ml.m5.large x 30 minutes = 1 instance-hour at most. The cap leaves about ten
   times the expected compute for instance start-up and a slow core.

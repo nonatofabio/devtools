@@ -49,6 +49,7 @@ A deployment is a profile JSON file plus a set of AWS CDK stacks. Follow [Deploy
 | [Security model](docs/security.md) | Decide what to give the agent, see what it stores, and know how to shut it off |
 | [Research lab](docs/research-lab.md) | Run a deployment as an applied-science lab with the research skill pack |
 | [Research jobs](docs/research-jobs.md) | Run a study's preregistered job on SageMaker after a maintainer approves its PR |
+| [Test the research lab](docs/research-lab-testing.md) | Test a lab with the example program, first locally, then end to end on a deployment |
 
 Every page stands alone. Point your coding agent at this folder and ask it questions.
 

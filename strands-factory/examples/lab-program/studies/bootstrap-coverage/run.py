@@ -6,6 +6,7 @@ Writes ``runs/config.json`` and one JSON line per replication to ``runs/replicat
 
 import argparse
 import json
+import math
 import os
 import platform
 import random
@@ -27,8 +28,9 @@ def percentile_interval(values: list[float]) -> tuple[float, float]:
 
 def bootstrap_means(sample: list[float], b: int, rng: random.Random) -> list[float]:
     """The means of ``b`` resamples of ``sample``, each drawn with replacement at full size."""
+    # fsum is correctly rounded, so a seed gives the same run files on every Python version.
     n = len(sample)
-    return [sum(rng.choices(sample, k=n)) / n for _ in range(b)]
+    return [math.fsum(rng.choices(sample, k=n)) / n for _ in range(b)]
 
 
 def replicate(rng: random.Random, b: int) -> dict:
@@ -36,7 +38,7 @@ def replicate(rng: random.Random, b: int) -> dict:
     sample = [rng.expovariate(1.0) for _ in range(N)]
     lower, upper = percentile_interval(bootstrap_means(sample, b, rng))
     return {
-        "mean": sum(sample) / N,
+        "mean": math.fsum(sample) / N,
         "lower": lower,
         "upper": upper,
         "covered": lower <= TRUE_MEAN <= upper,

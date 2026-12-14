@@ -101,3 +101,7 @@ Once the deployment is up, sign in and hand it a question:
 strandly-example-lab login
 strandly-example-lab chat -p "Use research-intake on example-org/lab-program#1"
 ```
+
+## Test it end to end
+
+[`examples/lab-program/`](../examples/lab-program/) is an example program with one study that runs in minutes on one CPU. [Test the research lab](research-lab-testing.md) walks it from the local checks to a merged finding on a deployment.
