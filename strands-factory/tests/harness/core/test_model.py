@@ -103,6 +103,20 @@ def test_strandly_model_and_effort_override_the_default():
     assert Config(values={"STRANDLY_EFFORT": " high "}).effort == "high"
 
 
+def test_the_outside_tier_is_off_unless_its_model_is_set():
+    model, effort = "STRANDLY_MODEL_OUTSIDE", "STRANDLY_EFFORT_OUTSIDE"
+    assert Config(values={}).model_outside is None
+    assert Config(values={model: " ", effort: "high"}).model_outside is None
+    assert Config(values={model: " bedrock/x "}).model_outside == ("bedrock/x", "auto")
+    assert Config(values={model: "bedrock/x", effort: " high "}).model_outside == ("bedrock/x", "high")
+
+
+def test_the_documented_outside_example_runs_on_converse_at_its_effort():
+    built = resolve_model("bedrock/global.openai.gpt-5.6-sol", DEFAULT_MODEL, effort="high")
+    assert isinstance(built, BedrockModel)
+    assert built.get_config()["additional_request_fields"] == {"reasoning": {"effort": "high"}}
+
+
 def test_a_bare_bedrock_claude_id_takes_the_anthropic_client():
     assert (
         _claude("anthropic.claude-fable-5-2", "auto").get_config()["model_id"]
