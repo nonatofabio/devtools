@@ -83,22 +83,55 @@ def test_lab_meeting_stages_are_the_ones_the_docs_name():
     assert all(f"`{stage}`" in DOCS for stage in stages)
 
 
-def test_lab_meeting_reads_the_markers_the_refresh_and_writeup_skills_write():
-    meeting = _text("lab-meeting")
-    for marker, skill in (("## Refresh comparison", "baseline-refresh"), ("⚠ changed", "baseline-refresh"), ("⚠ UNSUPPORTED", "writeup")):
-        assert marker in _text(skill) and marker in _text(skill, "GOALS.md") and marker in meeting
+def test_lab_meeting_reads_the_markers_study_and_writeup_write():
+    meeting, refresh = _text("lab-meeting"), _text("baseline-refresh")
+    # `study` step 7 writes the refresh comparison (WAVE2-FIX C); baseline-refresh names that contract.
+    for marker in ("## Refresh comparison", "⚠ changed"):
+        assert marker in refresh and marker in meeting
+    assert "⚠ UNSUPPORTED" in _text("writeup") and "⚠ UNSUPPORTED" in _text("writeup", "GOALS.md")
+    assert "⚠ UNSUPPORTED" in meeting
 
 
-def test_the_refresh_cap_fits_the_check_jobs_one_conversation_holds():
+# ---- baseline-refresh: open the refresh PRs within the conversation's check-job capacity -------------
+
+
+def _capacity_rule() -> str:
+    (rule,) = set(re.findall(r"`(min\([^`]*opened[^`]*\))`", _text("baseline-refresh")))
+    assert f"`{rule}`" in _text("baseline-refresh", "GOALS.md")
+    return rule
+
+
+def _capacity(active: int, opened: int) -> int:
+    # The rule is the skill's own text, evaluated with no builtins but `min`.
+    return eval(_capacity_rule(), {"__builtins__": {}, "min": min}, {"active": active, "opened": opened})
+
+
+@pytest.mark.parametrize("occupied", range(MAX_CHECKS_PER_SESSION + 1))
+def test_refreshes_fit_the_checks_already_armed_in_the_conversation(occupied):
+    active, opened = occupied, 0
+    while _capacity(active, opened) >= 1:  # rechecked before each PR
+        active, opened = active + 1, opened + 1  # the PR's review check is armed now
+        assert active + opened <= MAX_CHECKS_PER_SESSION  # ...and each PR's jobs check still fits
+    assert opened == min(5, (MAX_CHECKS_PER_SESSION - occupied) // 2)
+
+
+def test_a_check_armed_between_refresh_prs_lowers_the_rest():
+    assert [_capacity(a, 0) for a in (0, 1, 3, 8, 9)] == [5, 4, 3, 1, 0]
+    # Two PRs opened, then three unrelated checks: one more PR fits, and all jobs checks still do.
+    assert _capacity(2 + 3, 2) == 1 and _capacity(6, 3) == 0
+
+
+def test_a_refresh_pr_is_a_study_entry_the_review_check_hands_to_study():
     skill = _text("baseline-refresh")
-    cap = int(re.search(r"refresh at most (\d+) studies per conversation", skill).group(1))
-    assert f"holds at most {MAX_CHECKS_PER_SESSION}" in skill
-    assert 2 * cap <= MAX_CHECKS_PER_SESSION  # an approval check and a jobs check per study
-    assert f"At most {cap} refresh PRs" in _text("baseline-refresh", "GOALS.md")
+    assert "`study/<refresh slug>`" in skill and "`<slug>-refresh-<version>`" in skill
+    assert "`Refresh of #<PR> (<slug>)`" in skill and "first line" in skill
+    assert "arm its **Review check**" in skill and "`study <repo>#<n> review`" in skill
+    assert "Start no pilot and no job, and write no RESULTS.md or FINDINGS.md row" in skill
+    assert "Refresh of #<N> (<original slug>)" in DOCS
 
 
 def test_refresh_and_writeup_never_rewrite_a_finding():
     refresh, writeup = _text("baseline-refresh"), _text("writeup")
-    assert "only added lines" in refresh and "only added lines" in _text("baseline-refresh", "GOALS.md")
+    assert "Nobody edits an old row" in refresh and "changed no RESULTS.md or FINDINGS.md" in _text("baseline-refresh", "GOALS.md")
     assert "`study`" in refresh and "Never merge" in refresh and "Never merge" in writeup
     assert "`research-review/claims`" in writeup and "No new analysis" in writeup

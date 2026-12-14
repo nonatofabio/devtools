@@ -50,7 +50,7 @@ The pack adds these skills. You ask in plain language, or name a skill to be exp
 | `replicate` | Check a published number at the paper's scale: the authors' artifact as is, then a reimplementation from the paper | One comment: `Replicated`, `Partially replicated`, `Not replicated`, `Insufficient information`, or `Needs a preregistered study` |
 | `research-review` | Review a study PR with methods, statistics, reproducibility, and claims passes | One review, with findings tiered on whether a fix would change a conclusion |
 | `lab-brief` | Summarize merged studies and new papers in the lab's arXiv categories and venues | A brief file and a TL;DR, every item linked |
-| `baseline-refresh` | Re-run the studies behind findings when a model, dataset, or library version they pin changes | One refresh study PR per affected study, and a comparison that flags every changed verdict |
+| `baseline-refresh` | Re-run the studies behind findings when a model, dataset, or library version they pin changes | One refresh study PR per affected study, which the `study` skill runs |
 | `writeup` | Draft a report from merged findings | One PR that adds `writeups/<slug>.md`, every claim cited |
 | `lab-meeting` | Prepare the weekly lab meeting: decisions for the PI, study stages, FINDINGS.md changes, open questions | One post in the home channel, or one comment on the program's "Lab meeting" issue |
 
@@ -68,9 +68,11 @@ Each pack skill ships a `GOALS.md` with acceptance criteria for the goal-loop cr
 
 A finding holds for the versions its study pinned. When a model, a dataset, or a library changes, ask for a refresh, for example "use baseline-refresh: datasets 3.0.0 is out, for example-org/lab-program". The skill searches every study for the pin and collects the findings that rest on each affected study.
 
-It opens one refresh study per affected study, at most 5 per conversation. A refresh is a copy of the study with only the pin lines changed and a "Refresh of #N" note. It then follows the `study` workflow: the PI approves, the jobs run, and the results land as new FINDINGS.md rows.
+It opens one refresh study PR per affected study, on the branch `study/<slug>-refresh-<version>`. A refresh is a copy of the study with only the pin lines changed. Its PREREG.md starts with the line `Refresh of #<N> (<original slug>)`. The skill arms the `study` skill's review check for each PR and stops.
 
-When the results land, the skill posts a `## Refresh comparison` comment on the refresh PR. The comment lists each hypothesis with its original status and its new verdict, and marks each changed verdict `⚠ changed`. The skill never edits an old row. Whether to retract the original finding is the PI's decision.
+Each refresh study needs two check jobs in its conversation: the review check, and the jobs check that `study` arms after the approval. A conversation holds at most 10. So before each PR, the skill counts the conversation's active check jobs and opens at most `min(5, floor((10 - active) / 2))` refresh studies in all. It lists the rest for a later run.
+
+The `study` skill runs each refresh from its pilot step, with no new triage. The PI approves, the jobs run, and the results land in RESULTS.md and FINDINGS.md. RESULTS.md gets a `## Refresh comparison` section that lists each hypothesis with its original row and its new verdict, and marks each changed status `⚠ changed`. The new FINDINGS.md rows name the original rows. Nobody edits an old row. Whether to retract the original finding is the PI's decision.
 
 ## Write up findings
 
