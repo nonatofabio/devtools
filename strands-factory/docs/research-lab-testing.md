@@ -79,6 +79,8 @@ Build the lab's client CLI. The command prints the `pipx install` line for the w
 uv run --no-sync strands-factory cli build --profile infra/example-lab-profile.json --out dist
 ```
 
+This wheel points at the example profile's placeholder portal, so it only proves that the build works. Part 2 rebuilds it for your deployment.
+
 ### Create the program repository
 
 The program repository starts with `AGENDA.md` and `FINDINGS.md`. The study directory stays out of the default branch, because the study pull request adds it. `ME` is your GitHub login:
@@ -136,7 +138,7 @@ Start from [`infra/example-lab-profile.json`](../infra/example-lab-profile.json)
 "persona": "strandly.research:persona"
 ```
 
-Also set `deployment` to your account and Region, and `client.portal_url` once the portal exists. `research_jobs` in `context` reaches every stack. So the ResearchJobs stack exists, and the Scheduler stack gives check jobs `job_status`.
+Also set `deployment` to your account and Region. You set `client.portal_url` after the deploy. `research_jobs` in `context` reaches every stack. So the ResearchJobs stack exists, and the Scheduler stack gives check jobs `job_status`.
 
 Before any AWS call, check that the profile composes. Run this in the environment where you installed the wheels ([Write the profile](deploy.md#write-the-profile)). The directory must not exist yet:
 
@@ -159,6 +161,26 @@ aws cloudformation describe-stacks --stack-name Example-lab-ResearchJobs-preview
 ```
 
 The last command prints `STRANDLY_JOB_BUCKET=...`, `STRANDLY_JOB_ROLE_ARN=...` and `STRANDLY_JOB_IMAGE=...`. Add the people directory row and the Cognito user for yourself, as [Decide who can use it](deploy.md#decide-who-can-use-it) describes. A check job wakes a conversation only when a person is behind it.
+
+### Install the CLI and sign in
+
+Read the portal URL from the Dashboard stack:
+
+```bash
+aws cloudformation describe-stacks --stack-name Example-lab-Dashboard-preview \
+  --query "Stacks[0].Outputs[?OutputKey=='PortalURL'].OutputValue" --output text
+```
+
+Put that URL in the profile's `client.portal_url`. Then, from the checkout's `strands-factory/` directory, rebuild the CLI, install it over any earlier copy, and sign in:
+
+```bash
+uv run --no-sync strands-factory cli build --profile /absolute/path/to/profile.json --out dist
+pipx install --force ./dist/strandly_example_lab_client-*.whl
+strandly-example-lab login
+strandly-example-lab whoami
+```
+
+`login` opens the portal's sign-in page in your browser. `whoami` must print your deployment, `you: @` with your login, and your people directory row. If it names no person, bind your Cognito user to your row with `--cognito`.
 
 ### Set the config keys
 
