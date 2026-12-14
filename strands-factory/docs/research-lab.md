@@ -5,7 +5,7 @@ description: "Run a Strands Factory deployment as an applied-science lab: GitHub
 
 # Research lab
 
-A research lab is a Strands Factory deployment that selects the research skill pack, `strandly.research`. The pack's skills serve a principal investigator (PI) and their team. They scope research questions, decide which ones deserve a study, replicate published claims, review studies, and write a research brief. They keep exploratory work apart from confirmatory evidence. Every surface works as before: the portal, the CLI, Slack, GitHub `@mentions`, and schedules.
+A research lab is a Strands Factory deployment that selects the research skill pack, `strandly.research`. The pack's skills serve a principal investigator (PI) and their team. They scope research questions, decide which ones deserve a study, run preregistered studies, replicate published claims, review studies, and write a research brief. They keep exploratory work apart from confirmatory evidence. Every surface works as before: the portal, the CLI, Slack, GitHub `@mentions`, and schedules.
 
 ## GitHub is the lab
 
@@ -19,7 +19,7 @@ The lab keeps GitHub as its substrate. Each lab concept maps to a GitHub object.
 | Frozen plan and budget | A maintainer's approving review at the pull request's head commit |
 | Accepted finding | A merge. Negative results merge too |
 
-The PI is a maintainer of the program repository. The PI's approval is the gate for confirmatory work. Anything the agent runs in its sandbox is exploratory, and the agent labels it so wherever it appears. This version of the pack starts no training jobs, so every run it makes is exploratory.
+The PI is a maintainer of the program repository. The PI's approval is the gate for confirmatory work. Anything the agent runs in its sandbox is exploratory, and the agent labels it so wherever it appears. Only the `study` skill's [research jobs](research-jobs.md) are confirmatory, and they start only after the PI's approval.
 
 ## Program repository layout
 
@@ -48,6 +48,7 @@ The pack adds these skills. You ask in plain language, or name a skill to be exp
 | `research-intake` | Turn a research-question issue into a proposal: prior work, data licence, an exploratory feasibility probe, power and cost | One proposal comment on the issue |
 | `research-triage` | Decide whether a question deserves a study: novelty, agenda fit, feasibility, power, cost, data licence, what could embarrass the PI | A verdict (`accept`, `defer`, `redirect`, `reject`, or `escalate`) with the alternative |
 | `replicate` | Check a published number at the paper's scale: the authors' artifact as is, then a reimplementation from the paper | One comment: `Replicated`, `Partially replicated`, `Not replicated`, `Insufficient information`, or `Needs a preregistered study` |
+| `study` | Run an accepted question as a preregistered study, from PREREG.md to the merge request | A study PR with PREREG.md, code, RESULTS.md, and FINDINGS.md rows from the confirmatory jobs |
 | `research-review` | Review a study PR with methods, statistics, reproducibility, and claims passes | One review, with findings tiered on whether a fix would change a conclusion |
 | `lab-brief` | Summarize merged studies and new papers in the lab's arXiv categories and venues | A brief file and a TL;DR, every item linked |
 
@@ -61,6 +62,21 @@ The built-in skills stay available, so the same deployment can still review code
 
 Each pack skill ships a `GOALS.md` with acceptance criteria for the goal-loop critic. For example, research-intake fails its goals when it cites a paper that no tool call returned.
 
+## Run a study
+
+The `study` skill carries one accepted question to a merge request. It works over several turns. Each wait is a check job, so no run stays alive to wait.
+
+1. **Plan and code.** The agent writes `studies/<slug>/PREREG.md` from the template, with one decision rule per hypothesis and a `job primary` block. It writes the entrypoint and the analysis script.
+2. **Pilot.** The agent runs a small exploratory pilot in its sandbox to size the study. Pilot numbers go in the PR description, never in RESULTS.md or FINDINGS.md.
+3. **Approval.** The agent opens the study PR on branch `study/<slug>`, asks the PI for a review, and arms a check job on the PR.
+4. **Jobs.** When the PI approves the head commit, the agent starts every job spec with `run_job` before any new commit. It posts one comment that names each job, then arms a check job that calls `job_status`.
+5. **Results.** When every job has ended, the agent downloads each job's `model.tar.gz` in the sandbox. It writes RESULTS.md and one FINDINGS.md row per hypothesis from `verdicts.json` and the run files only.
+6. **Review and merge.** The agent runs `research-review` on the PR and asks the PI to merge. It never approves or merges.
+
+After the approval, only RESULTS.md and FINDINGS.md may change. Any other change is a deviation that RESULTS.md records. A change to the plan or the code needs a new approval and new jobs, because each commit and spec pair runs once. A negative or inconclusive result gets its FINDINGS.md row and merges like any other.
+
+The skill needs the `run_job` tool and check jobs, as [Research jobs](research-jobs.md) describes. Without `run_job`, the agent stops after it opens the PR and says so.
+
 ## The data rule
 
 The lab works on public, reproducible data whose licence allows the use, or on data the lab generates. The skills check each dataset's licence at its source. They refuse private data and personal data, and they suggest a public alternative.
@@ -73,15 +89,15 @@ Add the pack to the deployment's profile:
 "skill_packs": ["strandly.research:skills"]
 ```
 
-The pack ships in the `strands-factory` wheel, so there is nothing else to install. [`infra/example-lab-profile.json`](../infra/example-lab-profile.json) is a complete example: it is the example profile from [Deploy your own](deploy.md) with a lab identity, a lab client command, and the pack. Deploy it as that page describes. List the program repositories in `identity.managed_repositories`, because the skills post only on repositories the deployment manages.
+The pack ships in the `strands-factory` wheel, so there is nothing else to install. [`infra/example-lab-profile.json`](../infra/example-lab-profile.json) is a complete example: it is the example profile from [Deploy your own](deploy.md) with a lab identity, a lab client command, the pack, and the lab persona. Deploy it as that page describes. List the program repositories in `identity.managed_repositories`, because the skills post only on repositories the deployment manages.
 
-The pack also provides the lab persona, `strandly.research:persona`: a candid research colleague that replaces the Strands-specific persona text in the system prompt. A profile selects it with the `persona` key, which comes with [PR #2](https://github.com/nonatofabio/devtools/pull/2). Until then, `skill_packs` adds the research skills only, and the agent keeps the default persona.
+The pack also provides the lab persona, `strandly.research:persona`: a candid research colleague that replaces the Strands-specific persona text in the system prompt. A profile selects it with the `persona` key ([Extend it](deploy.md#extend-it)), as the example lab profile does. A profile without that key keeps the default persona.
 
 ## Check it locally
 
 The agent runs only as a deployment. From a checkout, after `uv sync --locked --all-extras`, you can check the profile before you deploy.
 
-List the skill catalog the profile selects. The output holds the built-in skills plus the five pack skills:
+List the skill catalog the profile selects. The output holds the built-in skills plus the pack skills:
 
 ```bash
 STRANDLY_PROFILE=infra/example-lab-profile.json uv run --no-sync python -c \
