@@ -366,7 +366,7 @@ def _make_critic_validator(goal: str) -> Any:
                 structured_output_model=verdict_model,
             )
             result = await critic.invoke_async(_build_critic_prompt(goal, agent, goals))
-        except Exception as e:  # noqa: BLE001 — critic infra failure: don't trap the actor, accept
+        except Exception as e:  # noqa: BLE001 — critic infra failure: accept unless goals are active
             if graded:
                 logger.warning("critic failed (%s); skill goals are active, not accepting", e, exc_info=True)
                 return ValidationOutcome(
