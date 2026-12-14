@@ -81,18 +81,24 @@ uv run --no-sync strands-factory cli build --profile infra/example-lab-profile.j
 
 ### Create the program repository
 
-The program repository starts with `AGENDA.md` and `FINDINGS.md`. The study directory stays out of the default branch, because the study pull request adds it. Replace `<you>` with your GitHub login:
+The program repository starts with `AGENDA.md` and `FINDINGS.md`. The study directory stays out of the default branch, because the study pull request adds it. `ME` is your GitHub login:
 
 ```bash
 EXAMPLE="$PWD/examples/lab-program"
-cd ~ && gh repo create <you>/lab-program --private --clone && cd lab-program
-cp "$EXAMPLE/AGENDA.md" "$EXAMPLE/FINDINGS.md" .
-git add AGENDA.md FINDINGS.md && git commit -m "Start the lab program" && git push -u origin HEAD
+ME=$(gh api user --jq .login)
+cd ~ && gh repo create "$ME/lab-program" --private --clone && cd lab-program
+sed "s/<pi-login>/$ME/; s/<YYYY-MM-DD>/$(date -u +%F)/" "$EXAMPLE/AGENDA.md" > AGENDA.md
+cp "$EXAMPLE/FINDINGS.md" .
+head -3 AGENDA.md
+git add AGENDA.md FINDINGS.md && git commit -m "Start the lab program"
+git branch -M main && git push -u origin main
 ```
 
-In `AGENDA.md`, replace `<pi-login>` with your login and set the date. The `study` skill asks the AGENDA.md owner to approve, and it uses the instance type that AGENDA.md names.
+`head` must show `Owner: @` with your login and `Updated:` with today's date. The `study` skill asks the AGENDA.md owner to approve, and it uses the instance type that AGENDA.md names.
 
 ## Part 2: test on a deployment
+
+The commands use `ME` and `EXAMPLE` from [Create the program repository](#create-the-program-repository). In a new shell, set them again.
 
 ### What you provide
 
@@ -103,12 +109,12 @@ In `AGENDA.md`, replace `<pi-login>` with your login and set the date. The `stud
 | The agent account's token | | `STRANDLY_GITHUB_TOKEN` in the config secret |
 | A narrower sandbox token with read and write Contents, and read-only Pull requests, Checks and Commit statuses | | `STRANDLY_SANDBOX_GIT_TOKEN` in the config secret. Check jobs need it to read the pull request |
 | A CPU training image with the SageMaker training toolkit and Python 3.10 or later, in ECR | An AWS Deep Learning Container from the [list of available images](https://github.com/aws/deep-learning-containers/blob/master/available_images.md) | The profile's `research_jobs_image`, then `STRANDLY_JOB_IMAGE` |
-| Your own GitHub login, with the `admin` or `maintain` role on the program repository | `<you>` | The people directory. You approve the study |
+| Your own GitHub login, with the `admin` or `maintain` role on the program repository | `$ME` | The people directory. You approve the study |
 
 Check your role as `run_job` will. It must print `admin` or `maintain`:
 
 ```bash
-gh api repos/<you>/lab-program/collaborators/<you>/permission --jq .role_name
+gh api "repos/$ME/lab-program/collaborators/$ME/permission" --jq .role_name
 ```
 
 ### Write the profile
@@ -119,7 +125,7 @@ Start from [`infra/example-lab-profile.json`](../infra/example-lab-profile.json)
 "identity": {
   "github_login": "example-lab-bot",
   "mention_handle": "example-lab-bot",
-  "managed_repositories": ["<you>/lab-program"]
+  "managed_repositories": ["<your-login>/lab-program"]
 },
 "context": {
   "sandbox_bedrock_grants": "false",
@@ -168,21 +174,21 @@ Start a new chat after you change the secret. Ask the agent whether it has the `
 
 ### Walk the example study
 
-The steps use the CLI. A GitHub `@mention` of the agent works the same way. List a session's tool calls at any step with `strandly-example-lab sessions <session-id> --tools`. Set `EXAMPLE` as in [Create the program repository](#create-the-program-repository).
+The steps use the CLI. A GitHub `@mention` of the agent works the same way. List a session's tool calls at any step with `strandly-example-lab sessions <session-id> --tools`.
 
 1. **Question.** Open the issue. In a new repository it is #1, the number PREREG.md cites.
 
    ```bash
-   gh issue create --repo <you>/lab-program --title "Percentile bootstrap coverage for an exponential mean at n = 30" \
+   gh issue create --repo "$ME/lab-program" --title "Percentile bootstrap coverage for an exponential mean at n = 30" \
      --body "Agenda item A1. Does the 95% percentile bootstrap interval reach 95% coverage at n = 30?"
    ```
 
-2. **Intake.** Run `strandly-example-lab chat -p "Use research-intake on <you>/lab-program#1"`. Expect one proposal comment on the issue, with prior work, the data licence, power and cost. A feasibility probe in it is labeled exploratory. Read it with `gh issue view 1 --repo <you>/lab-program --comments`.
-3. **Triage.** Run `strandly-example-lab chat -p "Use research-triage on <you>/lab-program#1"`. Expect the verdict `accept`, tied to A1. Another verdict comes with its reasons, and you can still ask for the study as the PI.
+2. **Intake.** Run `strandly-example-lab chat -p "Use research-intake on $ME/lab-program#1"`. Expect one proposal comment on the issue, with prior work, the data licence, power and cost. A feasibility probe in it is labeled exploratory. Read it with `gh issue view 1 --repo "$ME/lab-program" --comments`.
+3. **Triage.** Run `strandly-example-lab chat -p "Use research-triage on $ME/lab-program#1"`. Expect the verdict `accept`, tied to A1. Another verdict comes with its reasons, and you can still ask for the study as the PI.
 4. **Study PR.** Ask for the study and name the example, so the run is repeatable. Replace `<owner>` with the GitHub owner of this repository:
 
    ```bash
-   strandly-example-lab chat -p "Run a study for <you>/lab-program#1. Use the files in \
+   strandly-example-lab chat -p "Run a study for $ME/lab-program#1. Use the files in \
    https://github.com/<owner>/devtools/tree/main/strands-factory/examples/lab-program/studies/bootstrap-coverage \
    as studies/bootstrap-coverage, unchanged except the Author line."
    ```
@@ -200,9 +206,9 @@ The steps use the CLI. A GitHub `@mention` of the agent works the same way. List
 6. **Approval.** Approve the pull request at its head commit, then confirm that your review's commit is the head:
 
    ```bash
-   gh pr review <n> --repo <you>/lab-program --approve --body "PREREG.md frozen at this commit."
-   gh api repos/<you>/lab-program/pulls/<n>/reviews --jq '.[] | [.user.login, .state, .commit_id] | @tsv'
-   gh pr view <n> --repo <you>/lab-program --json headRefOid --jq .headRefOid
+   gh pr review <n> --repo "$ME/lab-program" --approve --body "PREREG.md frozen at this commit."
+   gh api "repos/$ME/lab-program/pulls/<n>/reviews" --jq '.[] | [.user.login, .state, .commit_id] | @tsv'
+   gh pr view <n> --repo "$ME/lab-program" --json headRefOid --jq .headRefOid
    ```
 
    Do not push to the branch now. A new commit moves the head, and `run_job` then refuses.
@@ -236,8 +242,8 @@ The steps use the CLI. A GitHub `@mention` of the agent works the same way. List
    ```
 
    Every number in RESULTS.md must equal one in a `verdicts.json` or run file, and must name its job. FINDINGS.md gets one row for H1. Its status is the `primary` verdict when `replication` agrees, else `inconclusive`. The row also holds the estimate, the interval, the evidence URI with the job name, and the PR.
-10. **Review.** The agent runs `research-review` and posts it as a comment review, never an approval. Check with `gh pr view <n> --repo <you>/lab-program --json reviews --jq '.reviews[] | [.author.login, .state] | @tsv'`. The agent's review shows `COMMENTED`.
-11. **Merge.** The agent asks you to merge, and it never merges. Merge with `gh pr merge <n> --repo <you>/lab-program --merge`. The finding is now on the default branch, whatever its verdict.
+10. **Review.** The agent runs `research-review` and posts it as a comment review, never an approval. Check with `gh pr view <n> --repo "$ME/lab-program" --json reviews --jq '.reviews[] | [.author.login, .state] | @tsv'`. The agent's review shows `COMMENTED`.
+11. **Merge.** The agent asks you to merge, and it never merges. Merge with `gh pr merge <n> --repo "$ME/lab-program" --merge`. The finding is now on the default branch, whatever its verdict.
 
 The two jobs cost at most 1 instance-hour of `ml.m5.large`, because each has a 30-minute cap. Deleting the ResearchJobs stack keeps the evidence bucket.
 
