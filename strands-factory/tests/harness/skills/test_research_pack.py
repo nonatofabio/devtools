@@ -133,6 +133,27 @@ def test_prereg_template_carries_a_strict_json_primary_job_spec():
     assert {"entrypoint", "analysis", "instance_type", "instance_count", "max_runtime_minutes"} <= set(spec)
 
 
+def test_intake_skill_and_goals_agree_on_the_fallback_paths():
+    skill = (research.skills() / "research-intake/SKILL.md").read_text()
+    goals = (research.skills() / "research-intake/GOALS.md").read_text()
+    # No AGENDA.md: say agenda fit is unverified and attach the template, in procedure, format and goals.
+    assert "agenda fit is unverified" in skill and "Agenda fit unverified" in skill
+    assert "agenda fit is" in goals and "unverified" in goals and "template" in goals
+    # No web_search: discover through public APIs over web_fetch; every route failed means a draft only.
+    for api in ("export.arxiv.org/api/query", "api.semanticscholar.org/graph/v1/paper/search"):
+        assert api in skill
+    assert "Not searched: <blocker>" in skill and "prior-work blocker" in goals
+    # A citation needs an opened source; a search result is discovery only.
+    assert "successful `web_fetch` result" in skill and "successful `web_fetch` result" in goals
+    assert "`web_fetch` or `web_search`" not in goals
+
+
+def test_docs_name_the_persona_and_where_its_profile_key_comes_from():
+    docs = (REPO / "docs" / "research-lab.md").read_text()
+    assert "`strandly.research:persona`" in docs and "`persona` key" in docs
+    assert "persona" not in json.loads(LAB_PROFILE.read_text())  # added once the profile key exists
+
+
 def test_persona_is_the_lab_colleague_not_strandly():
     text = research.persona()
     assert text.startswith("# ") and len(text.splitlines()) <= 40
