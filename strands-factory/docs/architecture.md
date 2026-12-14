@@ -49,6 +49,8 @@ Every surface follows the same path. Surfaces differ only in how the ingress aut
 5. GitHub writes go through `use_github`, which checks the target owner against the managed repositories and throttles mutations. Slack replies go through `use_slack`, which exists only in Slack-triggered runs.
 6. The run's start and end land in the run ledger. The portal and CLI read sessions from there.
 
+The goal check in step 3 is a critic that uses the agent's own tools and sandbox. It answers PASS, RETRY, or BYPASS, and RETRY sends the agent back with feedback. BYPASS accepts a question, a summary, or a proposal without grading it. A skill folder can ship a `GOALS.md` with acceptance criteria. When a skill used in the request has one, the critic grades the work against it and answers only PASS or RETRY.
+
 A GitHub item's session id is `gh-<owner>-<repo>-<h8>-<kind>-<number>`, lowercased, where `h8` is the first 8 hex characters of the SHA-256 of the lowercased `owner/repo`. The digest keeps repositories whose names hyphenate alike, such as `acme/labs-tool` and `acme-labs/tool`, in separate sessions. An item whose session predates `h8` starts a fresh session.
 
 ## Where state lives

@@ -11,11 +11,14 @@ from __future__ import annotations
 import threading
 
 import pytest
+from pydantic import ValidationError
 
 from strandly.plugins.goal import (
     CriticEvaluation,
+    GradedCriticEvaluation,
     _active_skill_goals_section,
     _build_critic_prompt,
+    _engaged_goals,
     _make_critic_validator,
     build_goal_loop,
     has_a_pending_cancel,
@@ -154,7 +157,7 @@ class _State:
         return self._data.get(key)
 
 
-class _AgentWithGoals:
+class _AgentWithGoals(FakeHostAgent):
     """Actor stand-in: ``agent.state`` in the AgentSkills shape, a request begun by SkillGoals."""
 
     def __init__(self, activated_now, goals, activated_before=()):
@@ -162,7 +165,7 @@ class _AgentWithGoals:
 
         from strandly.skills.goals import SkillGoals
 
-        self.system_prompt = "GLOBAL\n<available_skills/>"
+        super().__init__("GLOBAL\n<available_skills/>")
         self.messages = [
             {"role": "user", "content": [{"text": "review the change"}]},
             {"role": "assistant", "content": [{"text": "done"}]},
@@ -180,7 +183,7 @@ def test_active_skill_goals_section_includes_only_engaged():
         activated_before=["triage"],
         goals={"code-review": "VERDICT_REQUIRED", "triage": "GATE_REQUIRED"},
     )
-    section = _active_skill_goals_section(agent)
+    section = _active_skill_goals_section(_engaged_goals(agent))
     assert "## Active skill goals" in section
     assert "code-review" in section and "VERDICT_REQUIRED" in section
     assert "triage" not in section and "GATE_REQUIRED" not in section
@@ -188,12 +191,12 @@ def test_active_skill_goals_section_includes_only_engaged():
 
 def test_active_skill_goals_section_empty_when_none_engaged():
     agent = _AgentWithGoals(activated_now=[], goals={"code-review": "X"})
-    assert _active_skill_goals_section(agent) == ""
+    assert _active_skill_goals_section(_engaged_goals(agent)) == ""
 
 
 def test_build_critic_prompt_appends_goals_section():
     agent = _AgentWithGoals(activated_now=["code-review"], goals={"code-review": "MUST_VERIFY_VERDICT"})
-    prompt = _build_critic_prompt("the goal", agent)
+    prompt = _build_critic_prompt("the goal", agent, _engaged_goals(agent))
     # Transcript + contract + the goals section are all present.
     assert "Actor's system prompt" in prompt
     assert "## Active skill goals" in prompt
@@ -205,7 +208,49 @@ def test_active_skill_goals_section_safe_without_state():
     class _Bare:
         pass
 
-    assert _active_skill_goals_section(_Bare()) == ""
+    assert _engaged_goals(_Bare()) == {}
+    assert _active_skill_goals_section(_engaged_goals(_Bare())) == ""
+
+
+@pytest.mark.asyncio
+async def test_engaged_skill_goals_make_the_critic_grade(patch_critic, monkeypatch):
+    # A skill with GOALS.md engaged: the schema has no BYPASS and the prompt lifts rule 1.
+    import strandly.skills.goals as goals_module
+
+    calls = []
+    real = goals_module.engaged_skill_goals
+    monkeypatch.setattr(goals_module, "engaged_skill_goals", lambda a: calls.append(a) or real(a))
+    FakeCritic.next_verdict = GradedCriticEvaluation(verdict="RETRY", reason="r", feedback="fix X")
+    agent = _AgentWithGoals(activated_now=["brief"], goals={"brief": "CITE_EVERY_ITEM"})
+
+    outcome = await _make_critic_validator("the goal")({"role": "assistant", "content": []}, agent)
+
+    assert calls == [agent]  # computed once, shared by the schema and the prompt
+    model = FakeCritic.last["structured_output_model"]
+    assert model is GradedCriticEvaluation
+    assert model.model_json_schema()["properties"]["verdict"]["enum"] == ["PASS", "RETRY"]
+    with pytest.raises(ValidationError):
+        model(verdict="BYPASS", reason="a summary")
+    assert "CITE_EVERY_ITEM" in FakeCritic.last_prompt
+    assert "Rule 1 does not apply" in FakeCritic.last_prompt
+    assert "non-verifiable per rule 1" not in FakeCritic.last_prompt
+    assert outcome.passed is False and outcome.feedback == "fix X"
+
+
+@pytest.mark.asyncio
+async def test_without_engaged_skill_goals_the_critic_may_bypass(patch_critic):
+    # No engaged skill ships GOALS.md: the original schema (with BYPASS) and prompt.
+    agent = _AgentWithGoals(activated_now=["github"], goals={"brief": "CITE_EVERY_ITEM"})
+    FakeCritic.next_verdict = CriticEvaluation(verdict="BYPASS", reason="a summary")
+
+    outcome = await _make_critic_validator("the goal")({"role": "assistant", "content": []}, agent)
+
+    model = FakeCritic.last["structured_output_model"]
+    assert model is CriticEvaluation
+    assert model.model_json_schema()["properties"]["verdict"]["enum"] == ["BYPASS", "PASS", "RETRY"]
+    assert "## Active skill goals" not in FakeCritic.last_prompt
+    assert "Rule 1 does not apply" not in FakeCritic.last_prompt
+    assert outcome.passed is True
 
 
 
@@ -493,6 +538,6 @@ def test_has_background_work_outstanding_reads_the_tracked_tasks(tasks, expected
 def test_an_over_budget_goals_md_is_truncated_with_a_warning(caplog):
     agent = _AgentWithGoals(activated_now=["code-review"], goals={"code-review": "x" * 9_000})
     with caplog.at_level("WARNING", logger="strandly.plugins.goal"):
-        section = _active_skill_goals_section(agent)
+        section = _active_skill_goals_section(_engaged_goals(agent))
     assert "[truncated" in section
     assert "truncating code-review GOALS.md (9000 chars)" in caplog.text
