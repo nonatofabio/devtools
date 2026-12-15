@@ -73,7 +73,7 @@ STRANDLY_PROFILE=infra/example-lab-profile.json uv run --no-sync python -c \
   "from strandly.skills.loader import builtin_skills_dir; print(sorted(p.parent.name for p in builtin_skills_dir().glob('*/SKILL.md')))"
 ```
 
-Build the lab's client CLI. The command prints the `pipx install` line for the wheel:
+Build the lab's client CLI. The command prints a `pipx install` hint and the wheel's path. This guide installs the wheel with `uv tool install` instead, because the checkout already needs uv:
 
 ```bash
 uv run --no-sync strands-factory cli build --profile infra/example-lab-profile.json --out dist
@@ -175,12 +175,12 @@ Put that URL in the profile's `client.portal_url`. Then, from the checkout's `st
 
 ```bash
 uv run --no-sync strands-factory cli build --profile /absolute/path/to/profile.json --out dist
-pipx install --force ./dist/strandly_example_lab_client-*.whl
+uv tool install --force ./dist/strandly_example_lab_client-*.whl
 strandly-example-lab login
 strandly-example-lab whoami
 ```
 
-`login` opens the portal's sign-in page in your browser. `whoami` must print your deployment, `you: @` with your login, and your people directory row. If it names no person, bind your Cognito user to your row with `--cognito`.
+`uv tool install --force` replaces an earlier install of the same wheel version. If uv warns that its tool directory is not on your `PATH`, run `uv tool update-shell` and open a new shell. `login` opens the portal's sign-in page in your browser. `whoami` must print your deployment, `you: @` with your login, and your people directory row. If it names no person, bind your Cognito user to your row with `--cognito`.
 
 ### Set the config keys
 
