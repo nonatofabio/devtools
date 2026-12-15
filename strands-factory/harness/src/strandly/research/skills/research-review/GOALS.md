@@ -6,10 +6,11 @@ Verify with tools: transcript `subagent` calls, the posted review, one finding c
   or from the read role file with the warm run disclosed.
 - At least one pass ran on `outside`, or the review details say the tier was unavailable and
   which pass ran on `advanced` instead.
-- The freeze is the newest maintainer approval at an ancestor of the head with only RESULTS.md
-  and FINDINGS.md changed since, found with SKILL.md's command, and every pass got it as the
-  approved SHA. The TL;DR states `Freeze: approved at <SHA>` or `Freeze: not approved`. Without a
-  freeze, PREREG.md at head was reviewed as the proposed plan and the missing approval is not a
+- The freeze came from SKILL.md's command: the SHA in the agent's own latest **Confirmatory jobs**
+  comment (the head when there is none), approved by a maintainer, an ancestor of the head, with
+  only RESULTS.md and FINDINGS.md changed since. Every pass got it as the approved SHA. The TL;DR
+  states `Freeze: approved at <SHA>` or `Freeze: not approved`. With no freeze and no jobs
+  comment, PREREG.md at head was reviewed as the proposed plan and the missing approval is not a
   finding.
 - The reproducibility pass, when routed, reports new-seed re-runs and a planted-defect negative
   control with commands and output, done in disposable copies.

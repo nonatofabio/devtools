@@ -191,8 +191,13 @@ def test_the_jobs_check_expiry_follows_the_runtime_caps():
     assert "no `max_runtime_minutes` above 18720" in _flat(GOALS)
 
 
-def _combine(tmp_path: Path, *specs: dict[str, Any] | None) -> list[str]:
-    """Run the skill's default combining command over one verdicts.json per spec (None: no file)."""
+H1 = {"verdict": "supported", "estimate": 0.042, "interval": [0.011, 0.073], "rule": "lower bound > 0"}
+PRIMARY = {"H1": H1, "H2": {**H1, "verdict": "not supported"}}
+
+
+def _combine(tmp_path: Path, *specs: Any, ids: str = "H1 H2") -> tuple[int, list[str]]:
+    """Run the skill's combining command with the preregistered ``ids`` over one verdicts.json per
+    spec (``None``: no file). Returns the exit code and the hypothesis lines."""
     (command,) = [b for b in _bash(SKILL) if b.startswith("python3 - ")]
     code = command.split("<<'EOF'\n", 1)[1].rsplit("EOF", 1)[0]
     paths = []
@@ -202,26 +207,41 @@ def _combine(tmp_path: Path, *specs: dict[str, Any] | None) -> list[str]:
         if hypotheses is not None:
             path.write_text(json.dumps({"hypotheses": hypotheses}))
         paths.append(str(path))
-    run = subprocess.run([sys.executable, "-", *paths], input=code, capture_output=True, text=True, check=True)
-    return run.stdout.splitlines()
+    run = subprocess.run([sys.executable, "-", ids, *paths], input=code, capture_output=True, text=True)
+    lines = run.stdout.splitlines()
+    assert [line.split(" ", 1)[0] for line in lines[: len(paths)]] == paths  # one check line per file
+    return run.returncode, lines[len(paths):]
 
 
 def test_a_primary_replication_disagreement_is_inconclusive(tmp_path):
-    h1 = {"verdict": "supported", "estimate": 0.042, "interval": [0.011, 0.073], "rule": "lower bound > 0"}
-    primary = {"H1": h1, "H2": {**h1, "verdict": "not supported"}}
-    replication = {"H1": {**h1, "verdict": "not supported", "estimate": 0.003}, "H2": {**h1, "verdict": "not supported"}}
-    assert _combine(tmp_path / "a", primary, replication) == [
+    replication = {"H1": {**H1, "verdict": "not supported", "estimate": 0.003}, "H2": {**H1, "verdict": "not supported"}}
+    assert _combine(tmp_path / "a", PRIMARY, replication) == (0, [
         "H1 inconclusive 0.042 [0.011, 0.073]",  # the specs disagree; the numbers are primary's
         "H2 not supported 0.042 [0.011, 0.073]",
-    ]
-    assert _combine(tmp_path / "b", primary, None) == [  # a failed replication gives no verdict
+    ])
+    assert _combine(tmp_path / "b", PRIMARY, None) == (0, [  # a failed replication gives no verdict
         "H1 inconclusive 0.042 [0.011, 0.073]",
         "H2 inconclusive 0.042 [0.011, 0.073]",
-    ]
-    assert _combine(tmp_path / "c", primary) == ["H1 supported 0.042 [0.011, 0.073]", "H2 not supported 0.042 [0.011, 0.073]"]
+    ])
+    agreed = (0, ["H1 supported 0.042 [0.011, 0.073]", "H2 not supported 0.042 [0.011, 0.073]"])
+    assert _combine(tmp_path / "c", PRIMARY) == agreed
     prereg = _flat((TEMPLATES / "PREREG.md").read_text())
     assert "the `primary` verdict when every other spec gives the same verdict, and `inconclusive` otherwise" in prereg
-    assert "PREREG.md's combining rule: by default the verdict all specs share, else `inconclusive`" in _flat(GOALS)
+    assert "holds other hypothesis IDs than this file's counts as giving no verdict" in prereg
+    assert "The status follows the combining rule: by default the verdict all specs share, else `inconclusive`" in _flat(GOALS)
+
+
+def test_only_the_preregistered_hypotheses_are_combined(tmp_path):
+    extra = {**PRIMARY, "H99": H1}
+    missing = {"H1": H1}
+    malformed = {"H1": {**H1, "verdict": "significant"}, "H2": {**H1, "interval": [0.011]}}
+    # Every spec emits the same unregistered H99: the deciding spec fails, so no H99 row can follow.
+    code, lines = _combine(tmp_path / "b", extra, extra)
+    assert code != 0 and lines == []
+    for i, other in enumerate((extra, missing, malformed, "not an object")):
+        _, lines = _combine(tmp_path / f"c{i}", PRIMARY, other)
+        assert lines == ["H1 inconclusive 0.042 [0.011, 0.073]", "H2 inconclusive 0.042 [0.011, 0.073]"], other
+    assert "never one for another ID" in _flat(SKILL) and "none for another ID" in _flat(GOALS)
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -229,7 +249,7 @@ def _git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(repo), *identity, *args], capture_output=True, text=True, check=True).stdout
 
 
-def test_a_review_after_the_results_commit_finds_the_freeze(tmp_path):
+def test_the_freeze_is_the_commit_the_jobs_ran_at(tmp_path):
     (command,) = [b for b in _bash(REVIEW) if "merge-base" in b]
     study = tmp_path / "studies" / "demo"
     study.mkdir(parents=True)
@@ -242,36 +262,78 @@ def test_a_review_after_the_results_commit_finds_the_freeze(tmp_path):
         _git(tmp_path, "commit", "-qm", "change")
         return _git(tmp_path, "rev-parse", "HEAD").strip()
 
-    def freeze(*approved: str) -> str:
-        script = command.replace("<sha> <sha>", " ".join(approved)).replace("studies/<slug>", "studies/demo")
+    def freeze(jobs_sha: str, *approved: str) -> str:
+        script = (
+            command.replace("<the comment's SHA, or empty>", jobs_sha)
+            .replace("<every SHA a maintainer approved>", " ".join(approved))
+            .replace("studies/<slug>", "studies/demo")
+        )
         return subprocess.run(["sh", "-c", script], cwd=tmp_path, capture_output=True, text=True).stdout.strip()
 
-    frozen = commit({study / "PREREG.md": "plan\n", study / "run.py": "print(1)\n"})
-    commit({study / "RESULTS.md": "results\n", tmp_path / "FINDINGS.md": "rows\n"})
-    assert freeze("f" * 40, frozen) == frozen  # an approval of a commit outside the PR is skipped
+    s = commit({study / "PREREG.md": "plan\n", study / "run.py": "print(1)\n"})
+    assert freeze("", s) == s  # before the jobs comment: an approval at the head
+    assert freeze("") == ""  # no approval at the head: a proposed plan
+    r = commit({study / "RESULTS.md": "results\n", tmp_path / "FINDINGS.md": "rows\n"})
+    # S approved, jobs at S, results commit R, then R approved: the freeze stays S.
+    assert freeze(s, r, s) == s
+    assert freeze(s, r) == ""  # the jobs commit itself must have a maintainer approval
+    assert freeze("f" * 40, "f" * 40) == ""  # a commit outside the PR is no freeze
     changed = commit({study / "run.py": "print(2)\n"})
-    assert freeze(frozen) == ""  # a code change after the approval leaves no freeze
-    assert freeze(changed, frozen) == changed
-    assert "Its TL;DR must say `Freeze: approved at <approved SHA>`" in _flat(SKILL)
+    assert freeze(s, changed, s) == ""  # a code change after the jobs leaves no freeze
+    skill = _flat(SKILL)
+    assert "first line is `**Confirmatory jobs** at <full approved SHA>`" in skill
+    assert "Its TL;DR must say `Freeze: approved at <the SHA in your Confirmatory jobs comment>`" in skill
+    assert "with the **Confirmatory jobs** SHA" in _flat(GOALS)
+    assert "latest **Confirmatory jobs** comment by your own GitHub login" in _flat(REVIEW)
 
 
 def _routes() -> dict[str, str]:
-    """The skill's "Where you are" table, in order: what the PR shows → the next step."""
+    """The skill's "Where you are" table, in order: what the study shows → the next step."""
     section = SKILL.split("## Where you are", 1)[1].split("## Procedure", 1)[0]
     rows = [line.strip("| ").split(" | ") for line in section.splitlines() if line.startswith("| ")]
     return {cells[0]: cells[1] for cells in rows[1:]}
 
 
-def test_a_refresh_pr_enters_at_the_pilot_step_and_gets_the_comparison_section():
+# One predicate per row of the table, keyed by a phrase of the row, over the study's state.
+ROW_TESTS = {
+    "A merged or closed PR": lambda s: s["closed"],
+    "A refresh": lambda s: s["refresh"] and not s["pilot"],
+    "No PR yet": lambda s: not s["pr"],
+    "RESULTS.md": lambda s: s["results"],
+    "Confirmatory jobs": lambda s: s["jobs_comment"],
+    "APPROVED review": lambda s: s["approved"],
+    "Anything else": lambda s: True,
+}
+
+
+def _route(**state: bool) -> str:
+    base = dict.fromkeys(("closed", "refresh", "pilot", "results", "jobs_comment", "approved"), False)
+    s = {"pr": True, **base, **state}
     routes = _routes()
-    (refresh,) = [shows for shows in routes if "`Refresh of #<N>`" in shows]
-    assert routes[refresh] == "Step 1's refresh entry, then step 3"
-    assert list(routes).index(refresh) > list(routes).index("An APPROVED review at the head SHA")
+    keys = [next(k for k in ROW_TESTS if k in shows) for shows in routes]
+    assert keys == list(ROW_TESTS)  # every row has its predicate, in the table's order
+    return next(routes[shows] for shows, key in zip(routes, keys, strict=True) if ROW_TESTS[key](s))
+
+
+def test_an_approved_refresh_runs_its_pilot_before_any_run_job_start():
+    refresh = "Step 1's refresh entry. An approval never skips the pilot"
+    assert _route(refresh=True, pr=False) == refresh
+    assert _route(refresh=True, approved=True) == refresh  # the refresh row comes before approval
+    assert _route(refresh=True, approved=True, pilot=True) == "Step 5"  # only after the pilot
+    assert _route(approved=True) == "Step 5" and _route(pr=False) == "Step 1"
+    skill = _flat(SKILL)
+    entry = skill.split("**Refresh entry.**", 1)[1].split("2. **Code.**", 1)[0]
+    assert "run step 3, then step 4" in entry and "leads to step 5 only now" in entry
+    assert skill.count('run_job(action="start"') == 1 and skill.index('run_job(action="start"') > skill.index("5. **Start")
+    assert "or a refresh branch (below)" in skill and "first line is `Refresh of #<N> (<original slug>)`" in skill
+    assert "The pilot ran before the PR opened and before any `run_job start`, a refresh's too" in _flat(GOALS)
+
+
+def test_a_refresh_gets_the_comparison_section():
     skill, results = _flat(SKILL), _flat((TEMPLATES / "RESULTS.md").read_text())
-    assert "or a refresh PR (below)" in skill and "first line is `Refresh of #<N> (<original slug>)`" in skill
     assert "the template's `## Refresh comparison` section" in skill and "Refresh of <F ID>:" in skill
     assert "## Refresh comparison" in results and "| Hypothesis | Original row | Original | Refresh | Change |" in results
-    assert "⚠ changed" in results and "`## Refresh comparison`" in GOALS and "No old row changed" in GOALS
+    assert "⚠ changed" in results and "`## Refresh comparison`" in GOALS and "No old row changed" in _flat(GOALS)
 
 
 def test_the_skill_gives_the_verdicts_schema_the_jobs_docs_give():

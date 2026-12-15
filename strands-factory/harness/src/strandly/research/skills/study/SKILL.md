@@ -5,7 +5,7 @@ description: >
   exploratory pilot, the PI's approval at the head commit, confirmatory `run_job` jobs, check-job
   waits, RESULTS.md and FINDINGS.md from the job evidence only, research-review, and a merge
   request. TRIGGER on "run a study", "preregister this", a research-triage accept, a
-  baseline-refresh PR, or a wake-up from a `study` check job. SKIP before a question is accepted
+  baseline-refresh branch, or a wake-up from a `study` check job. SKIP before a question is accepted
   (research-intake, research-triage), for reviewing a study (research-review), and for checking a
   paper (replicate).
 allowed-tools: shell read write edit use_github run_job schedule skills
@@ -35,17 +35,18 @@ a gate.
 
 ## Where you are
 
-Each wake-up is a new turn. Load this skill again with `skills`, read the PR once via
-`use_github` (state, head SHA, reviews with their commits, comments, files, description), and take
-the first row that matches:
+Each wake-up is a new turn: load this skill again with `skills`. Read the study's PR once via
+`use_github` (state, head SHA, reviews with their commits, comments, files, description), or its
+branch when it has no PR yet, and take the first row that matches:
 
-| The PR shows | Next |
+| The study shows | Next |
 |---|---|
-| Merged or closed | Say so and stop. The review check has ended itself. |
-| `studies/<slug>/RESULTS.md` among its files | Step 8: answer new review comments |
+| A merged or closed PR | Say so and stop. The review check has ended itself. |
+| A refresh (PREREG.md starts `Refresh of #<N>`) with no PR, or no **Pilot (exploratory)** section in its PR description | Step 1's refresh entry. An approval never skips the pilot |
+| No PR yet | Step 1 |
+| `studies/<slug>/RESULTS.md` among its PR files | Step 8: answer new review comments |
 | Your **Confirmatory jobs** comment | Step 6 if `run_job` `status` shows every job ended. Otherwise answer new comments, commit nothing, and end the turn |
 | An APPROVED review at the head SHA | Step 5 |
-| A refresh PR (PREREG.md starts `Refresh of #<N>`) with no **Pilot (exploratory)** section | Step 1's refresh entry, then step 3 |
 | Anything else | Step 4: answer new review comments, then end the turn |
 
 On a person's turn, first check `schedule(action="list")`: re-arm the check this stage waits on
@@ -55,7 +56,7 @@ cannot re-arm: report where the study stands, and ask the requester to ask again
 ## Procedure
 
 1. **Plan.** Start only from a `research-triage` accept (in this conversation or on the issue),
-   the PI's own request, or a refresh PR (below). Otherwise say that triage comes first, and
+   the PI's own request, or a refresh branch (below). Otherwise say that triage comes first, and
    stop. Read the issue and its proposal, `AGENDA.md` and `FINDINGS.md`. Clone the program
    repository in the sandbox and branch `study/<slug>` from the default branch, where `<slug>` is
    a few lowercase words joined by hyphens. Write `studies/<slug>/PREREG.md` from
@@ -70,14 +71,16 @@ cannot re-arm: report where the study stands, and ask the requester to ask again
    - Refuse any `max_runtime_minutes` above 18720 (13 days), even when the PI asks, and say why:
      a check waits at most 14 days, so a longer job could end with no one woken to read it.
 
-   **Refresh entry.** A refresh PR from `baseline-refresh` needs no triage, because its original
-   study was accepted. Its PREREG.md's first line is `Refresh of #<N> (<original slug>)`. Check
-   that #<N> is a merged PR that added `studies/<original slug>/`, and that
-   `diff -r studies/<original slug> studies/<slug>` on the PR branch shows only that line, version
-   pins and the missing RESULTS.md. Anything else: tell the requester and stop. Otherwise the copy
-   is the plan and the code, and its review check is armed. Run step 3, add the
-   **Pilot (exploratory)** section to the PR description, and wait as step 4 says. A pilot that
-   fails on the new version: report it on the PR and stop, since a refresh changes only pins.
+   **Refresh entry.** `baseline-refresh` pushes a refresh branch `study/<slug>-refresh-<version>`
+   without a PR: a copy of a merged study whose PREREG.md's first line is
+   `Refresh of #<N> (<original slug>)`. It needs no triage, because the original was accepted.
+   Check out the branch. Check that #<N> is a merged PR that added `studies/<original slug>/`, and
+   that `diff -r studies/<original slug> studies/<slug>` shows only that line, version pins and the
+   missing RESULTS.md. Anything else: tell the requester and stop. Otherwise the copy is the plan
+   and the code: run step 3, then step 4. When a PR already exists, step 4 adds the pilot to its
+   description; then read the PR again and take its row in this turn, so an approval given before
+   the pilot leads to step 5 only now. A pilot that fails on the new version: report it and stop,
+   since a refresh changes only pins.
 2. **Code.** The entrypoint takes its block's `args` as `--key value`, fetches public data pinned
    by version or generates its own, and writes raw run files under `$SM_MODEL_DIR/runs/`. The
    analysis takes no arguments, reads `runs/`, applies exactly the PREREG.md rules, and writes
@@ -94,12 +97,14 @@ cannot re-arm: report where the study stands, and ask the requester to ask again
    same `SM_MODEL_DIR`. It proves both scripts run, and its spread and timing size N and the
    budget. PREREG.md may quote the spread it assumes, labeled exploratory. Commit no pilot output.
 4. **Open the PR and wait for the approval.** Check that each job block parses with `json.loads`
-   and that its scripts exist. Commit, push `study/<slug>`, and open the PR via `use_github`:
+   and that its scripts exist. Commit, push `study/<slug>`, and open the PR via `use_github` (or,
+   when it exists, edit its description):
    `Question: #<issue>`, the hypotheses and rules in brief, the budget, a **Pilot (exploratory)**
    section with its commands and numbers, and the ask: "An approving review at the head commit
    freezes PREREG.md and starts the jobs." The PI is the Owner in AGENDA.md, else the requester:
    request their review.
-   - Arm the review check below for 14 days, say what you wait for, and end the turn. This
+   - Arm the review check below for 14 days, unless `schedule(action="list")` shows one for this
+     PR, say what you wait for, and end the turn. This
      command prints a check's expiry for `<minutes>` of job runtime: now plus the minutes plus one
      day, at most 14 days. For the review check, pass 18720.
 
@@ -127,8 +132,9 @@ cannot re-arm: report where the study stands, and ask the requester to ask again
      the largest `max_runtime_minutes`:
      `schedule(action="create", name="study <repo>#<n> jobs", check=<code>, when="rate(15 minutes)", expires_at="<printed time>")`.
      The result reports the expiry it set, which the review check may have shortened.
-   - Post one PR comment that starts **Confirmatory jobs** and gives the SHA, the approver, each
-     job's name, spec, instance, runtime cap and `output` URI, and the jobs check's expiry. When
+   - Post one PR comment whose first line is `**Confirmatory jobs** at <full approved SHA>`. Give
+     the approver, each job's name, spec, instance, runtime cap and `output` URI, and the jobs
+     check's expiry. When
      that expiry comes before the largest runtime cap ends, say that a person must ask again then.
      Add that a plan or code change now needs a new approval and new jobs. End the turn, unless
      the jobs check's first run fired (step 4): then every job has ended, so go on to step 6.
@@ -140,9 +146,9 @@ cannot re-arm: report where the study stands, and ask the requester to ask again
    tar xzf <dir>/<job>/model.tar.gz -C <dir>/<job> && cat <dir>/<job>/verdicts.json && ls -R <dir>/<job>/runs
    ```
 
-   Print each run file you will cite. `verdicts.json` must hold every PREREG.md hypothesis, a valid
-   verdict and the frozen rule. A failed or stopped job, or a malformed `verdicts.json`, gives no
-   verdict. For the deciding spec, post the reason, ask the PI, and stop: a fix needs a new commit,
+   Print each run file you will cite. A failed or stopped job gives no verdict, and neither does a
+   `verdicts.json` that step 7's command marks failed: missing, malformed, or holding other
+   hypothesis IDs than PREREG.md registers. For the deciding spec, post the reason, ask the PI, and stop: a fix needs a new commit,
    a new approval and new jobs, and RESULTS.md records it as a deviation. For another spec,
    RESULTS.md reports the failure.
 7. **RESULTS.md and FINDINGS.md.** Clone the branch again, since the sandbox may be fresh. Any
@@ -153,26 +159,42 @@ cannot re-arm: report where the study stands, and ask the requester to ask again
      Exploratory results hold only extra readings of the run files, never pilot numbers.
    - Combine the specs by PREREG.md's rule. The default rule: a hypothesis's status is the verdict
      every spec gives, and `inconclusive` when any spec differs or gives none. Its estimate and
-     interval come from the deciding spec (`primary` unless PREREG.md names another). For the
-     default rule, run this with the deciding spec's file first, then every other spec's file,
-     even a failed job's missing one:
+     interval come from the deciding spec (`primary` unless PREREG.md names another). Run this
+     for any rule, with the hypothesis IDs PREREG.md registers at the approved SHA, the deciding
+     spec's file, then every other spec's file, even a failed job's missing one. It checks each
+     file against those IDs, then prints the default rule's result. RESULTS.md reports each file
+     it marks failed, and why.
 
      ```bash
-     python3 - <dir>/<deciding job>/verdicts.json <dir>/<other job>/verdicts.json <<'EOF'
+     python3 - "<H1 H2 ...>" <dir>/<deciding job>/verdicts.json <dir>/<other job>/verdicts.json <<'EOF'
      import json, sys
+     ids, paths = sys.argv[1].split(), sys.argv[2:]
+     def num(x):
+         return isinstance(x, (int, float)) and not isinstance(x, bool)
      def load(path):
          try:
-             return json.load(open(path))["hypotheses"]
-         except (OSError, ValueError, KeyError):
-             return {}
-     deciding, *others = [load(p) for p in sys.argv[1:]]
-     for h, v in deciding.items():
-         same = all(o.get(h, {}).get("verdict") == v["verdict"] for o in others)
-         print(h, v["verdict"] if same else "inconclusive", v["estimate"], v["interval"])
+             h = json.load(open(path))["hypotheses"]
+             if sorted(h) != sorted(ids):
+                 return None, f"failed: holds {sorted(h)}, not the preregistered {ids}"
+             bad = [i for i in ids if h[i]["verdict"] not in ("supported", "not supported", "inconclusive")
+                    or not num(h[i]["estimate"]) or len(h[i]["interval"]) != 2 or not all(map(num, h[i]["interval"]))]
+             return (None, f"failed: malformed {bad}") if bad else (h, "ok")
+         except Exception as e:
+             return None, f"failed: unreadable ({type(e).__name__})"
+     specs = [load(p) for p in paths]
+     for path, (_, why) in zip(paths, specs):
+         print(path, why)
+     deciding = specs[0][0]
+     if deciding is None:
+         sys.exit("The deciding spec gave no verdict: stop as step 6 says.")
+     for i in ids:
+         same = all(h is not None and h[i]["verdict"] == deciding[i]["verdict"] for h, _ in specs)
+         print(i, deciding[i]["verdict"] if same else "inconclusive", deciding[i]["estimate"], deciding[i]["interval"])
      EOF
      ```
 
-   - Add one FINDINGS.md row per hypothesis, from the template when the file is missing: the next
+   - Add one FINDINGS.md row per hypothesis ID PREREG.md registers, never one for another ID, from
+     the template when the file is missing: the next
      free `F<n>`, the hypothesis as a claim, the combined status, the deciding spec's estimate as
      the effect and its interval, `` `<output>` (`<job>`) `` for every job as evidence, and
      `#<PR>`. A negative result gets its row the same way. List each `H<n> → F<m>` in RESULTS.md.
@@ -186,8 +208,9 @@ cannot re-arm: report where the study stands, and ask the requester to ask again
      `git diff <approved-sha> HEAD -- FINDINGS.md` must remove no line.
 8. **Review and merge request.** Load `research-review` with `skills` and run it on the PR. Tell
    it the approved SHA, that the head moved only by RESULTS.md and FINDINGS.md, and each job's
-   evidence URI. Its TL;DR must say `Freeze: approved at <approved SHA>`. Anything else means
-   the head moved by more than the results: find out why before you go on. Fix its findings in
+   evidence URI. Its TL;DR must say `Freeze: approved at <the SHA in your Confirmatory jobs
+   comment>`. A later approval, such as one of the results commit, does not change it. Anything
+   else means the head moved by more than the results: find out why before you go on. Fix its findings in
    RESULTS.md and FINDINGS.md. A finding in the frozen plan or code goes to the PI as a deviation.
    Then post one comment that mentions the approver, states each verdict (and each `⚠ changed`
    row for a refresh), links the review, and asks the PI to merge. Leave the review check armed:

@@ -31,8 +31,10 @@ One rule per hypothesis, fixed before any confirmatory run, in the form the anal
   <the upper bound < the minimum effect>, and `inconclusive` otherwise.
 
 Combining the job specs: each hypothesis's finding is the `primary` verdict when every other spec
-gives the same verdict, and `inconclusive` otherwise. Its estimate and interval come from
-`primary`. To freeze another rule, replace this paragraph before the approval.
+gives the same verdict, and `inconclusive` otherwise. A spec whose `verdicts.json` is missing,
+malformed, or holds other hypothesis IDs than this file's counts as giving no verdict. Its
+estimate and interval come from `primary`. To freeze another rule, replace this paragraph before
+the approval.
 
 ## Analysis plan
 

@@ -22,25 +22,25 @@ or negative result is never a finding by itself.
 
 1. **Route (you).** `git fetch origin pull/<N>/head:pr-<N>` and `git checkout pr-<N>`. Read the
    diff, PREREG.md, RESULTS.md if present, the question issue, and the approving reviews with
-   their commit SHAs. Record the head and base SHAs and the freeze: the most recent maintainer
-   approval at an ancestor of the head, with only the study's RESULTS.md and FINDINGS.md changed
-   since. A maintainer is a reviewer other than you whose
-   `/repos/<owner>/<repo>/collaborators/<login>/permission` role is `admin` or `maintain`. The
-   confirmatory jobs ran at the freeze. Find it from the maintainers' approved commits, newest
-   first:
+   their commit SHAs. Record the head and base SHAs and the freeze. The candidate is the SHA on
+   the first line of the latest **Confirmatory jobs** comment by your own GitHub login, because
+   the jobs ran there. With no such comment, the candidate is the head. A later approval never
+   moves the freeze. The candidate is the freeze when a maintainer approved it (a reviewer other
+   than you whose `/repos/<owner>/<repo>/collaborators/<login>/permission` role is `admin` or
+   `maintain`), it is an ancestor of the head, and only the study's RESULTS.md and FINDINGS.md
+   changed since. This prints the freeze, or nothing:
 
    ```bash
-   APPROVED="<sha> <sha>" STUDY="studies/<slug>"
-   for s in $APPROVED; do
-     git merge-base --is-ancestor "$s" HEAD 2>/dev/null || continue
-     git diff --name-only "$s" HEAD | grep -qvxF -e "$STUDY/RESULTS.md" -e FINDINGS.md || { echo "$s"; break; }
-   done
+   JOBS_SHA="<the comment's SHA, or empty>" APPROVED="<every SHA a maintainer approved>" STUDY="studies/<slug>"
+   S="${JOBS_SHA:-$(git rev-parse HEAD)}"
+   echo " $APPROVED " | grep -q " $S " && git merge-base --is-ancestor "$S" HEAD \
+     && ! git diff --name-only "$S" HEAD | grep -qvxF -e "$STUDY/RESULTS.md" -e FINDINGS.md && echo "$S"
    ```
 
-   No freeze → the PR is a proposed plan: the passes review PREREG.md at head, the TL;DR reports
-   `Freeze: not approved`, and the missing approval is never a finding. An older approval with
-   other files changed since is no freeze. When a **Confirmatory jobs** comment or RESULTS.md shows
-   that jobs ran at it, that change is 🔴. Then pick passes:
+   No freeze and no jobs comment → the PR is a proposed plan: the passes review PREREG.md at head,
+   the TL;DR reports `Freeze: not approved`, and the missing approval is never a finding. No
+   freeze although a jobs comment exists → the jobs no longer match the PR: report
+   `Freeze: not approved` and a 🔴 finding. Then pick passes:
 
    | Pass | Role (`agent_type`) | Model | Run when |
    |---|---|---|---|
