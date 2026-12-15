@@ -237,7 +237,7 @@ The steps use the CLI. A GitHub `@mention` of the agent works the same way. List
    ```
 
    Do not push to the branch now. A new commit moves the head, and `run_job` then refuses.
-7. **Jobs.** The review check wakes the conversation within about 15 minutes. Perhaps you approved before the agent armed that check. Then the check's first run fires when it is created, and the agent starts the jobs in that same turn. Expect one PR comment that starts **Confirmatory jobs**. It names `example-lab-preview-<sha7>-primary` and `example-lab-preview-<sha7>-replication`, the approved SHA, and you as the approver. The Schedules page shows a jobs check job. It normally expires one day and 30 minutes after it was armed: the longest job cap, 30 minutes, plus one day. It never outlives the review check, which expires 14 days after the agent armed it. Read the actual expiry in the **Confirmatory jobs** comment or on the Schedules page. If it comes before the jobs' caps end, the comment says that you must ask the agent again then. Check a job and its tags yourself:
+7. **Jobs.** The review check wakes the conversation within about 15 minutes. Perhaps you approved before the agent armed that check. Then the check's first run fires when it is created, and the agent starts the jobs in that same turn. Expect one PR comment from the agent's GitHub account that starts **Confirmatory jobs**. It names `example-lab-preview-<sha7>-primary` and `example-lab-preview-<sha7>-replication`, the approved SHA, and you as the approver. From now on, that SHA is the study's freeze. The Schedules page shows a jobs check job. It normally expires one day and 30 minutes after it was armed: the longest job cap, 30 minutes, plus one day. It never outlives the review check, which expires 14 days after the agent armed it. Read the actual expiry in the **Confirmatory jobs** comment or on the Schedules page. If it comes before the jobs' caps end, the comment says that you must ask the agent again then. Check a job and its tags yourself:
 
    ```bash
    JOB=example-lab-preview-<sha7>-primary
@@ -274,15 +274,15 @@ The steps use the CLI. A GitHub `@mention` of the agent works the same way. List
    - The last line says that the frozen analysis, run again on the job's run files, gives the same verdict, estimate and interval.
 
    Repeat this with the `replication` job, where `config.json` shows seed 2. Do not expect a rerun of `run.py` on your own machine to match the run files byte for byte. Python keeps the `random` module's algorithms stable across versions only for `random()`, so other versions may give other draws. Only a rerun in the same training image is a byte-for-byte check.
-9. **RESULTS.md and FINDINGS.md.** Check that only these two files changed after the approved commit:
+9. **RESULTS.md and FINDINGS.md.** Check that only these two files changed after the approved commit, the SHA in the **Confirmatory jobs** comment:
 
    ```bash
    cd ~/lab-program && git fetch origin
    git diff --name-only <approved-sha> origin/study/bootstrap-coverage
    ```
 
-   The approval still freezes the study after this commit, because the commit changes only these two files. RESULTS.md reports each job's verdict, estimate and interval. Every number in it must equal one in a `verdicts.json` or run file, and must name its job. FINDINGS.md gets one row for H1. Its status is the `primary` verdict when `replication` gives the same verdict, and `inconclusive` otherwise. That is the `study` skill's default rule, and PREREG.md states the same rule. The row's estimate and interval come from `primary`, and its evidence cell names both jobs and the PR.
-10. **Review.** The agent runs `research-review` and posts it as a comment review, never an approval. Check with `gh pr view <n> --repo "$ME/lab-program" --json reviews --jq '.reviews[] | [.author.login, .state] | @tsv'`. The agent's review shows `COMMENTED`. Its `Freeze:` line names the SHA you approved, although the head has moved by the results commit.
+   The freeze stays at that SHA after this commit, because the commit changes only these two files. RESULTS.md reports each job's verdict, estimate and interval. Every number in it must equal one in a `verdicts.json` or run file, and must name its job. FINDINGS.md gets one row for H1. Its status is the `primary` verdict when `replication` gives the same verdict, and `inconclusive` otherwise. That is the `study` skill's default rule, and PREREG.md states the same rule. The row's estimate and interval come from `primary`, and its evidence cell names both jobs and the PR.
+10. **Review.** The agent runs `research-review` and posts it as a comment review, never an approval. Check with `gh pr view <n> --repo "$ME/lab-program" --json reviews --jq '.reviews[] | [.author.login, .state] | @tsv'`. The agent's review shows `COMMENTED`. Its `Freeze:` line names the SHA in the **Confirmatory jobs** comment, although the head has moved by the results commit. It names that SHA even if you also approve the results commit, because a later approval never moves the freeze.
 11. **Merge.** The agent asks you to merge, and it never merges. Merge with `gh pr merge <n> --repo "$ME/lab-program" --merge`. The finding is now on the default branch, whatever its verdict.
 
 The two jobs cost at most 1 instance-hour of `ml.m5.large`, because each has a 30-minute cap. Deleting the ResearchJobs stack keeps the evidence bucket.
@@ -296,4 +296,4 @@ The two jobs cost at most 1 instance-hour of `ml.m5.large`, because each has a 3
 | `That job already exists` | Each commit and spec pair runs once. A rerun needs a new commit and a new approval |
 | A job ends `Failed` | Read `FailureReason` and the job's log stream. A fix to the code needs a new commit and a new approval |
 | No wake-up after the approval or the jobs | Check `STRANDLY_SANDBOX_GIT_TOKEN`, your people directory row, and that the Scheduler stack was deployed with `research_jobs` on |
-| `research-review` says `Freeze: not approved` after the results commit | A file other than RESULTS.md and FINDINGS.md changed after the approved commit. That is a deviation, and changed code needs a new approval and new jobs |
+| `research-review` says `Freeze: not approved` after the results commit | A file other than RESULTS.md and FINDINGS.md changed after the SHA in the **Confirmatory jobs** comment. That is a deviation, and changed code needs a new approval and new jobs |
