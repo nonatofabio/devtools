@@ -237,7 +237,7 @@ The steps use the CLI. A GitHub `@mention` of the agent works the same way. List
    ```
 
    Do not push to the branch now. A new commit moves the head, and `run_job` then refuses.
-7. **Jobs.** The review check wakes the conversation within about 15 minutes. Perhaps you approved before the agent armed that check. Then the check's first run fires when it is created, and the agent starts the jobs in that same turn. Expect one PR comment that starts **Confirmatory jobs**. It names `example-lab-preview-<sha7>-primary` and `example-lab-preview-<sha7>-replication`, the approved SHA, and you as the approver. The Schedules page shows a jobs check job. It expires one day and 30 minutes after it was armed: the longest job cap, 30 minutes, plus one day. Check a job and its tags yourself:
+7. **Jobs.** The review check wakes the conversation within about 15 minutes. Perhaps you approved before the agent armed that check. Then the check's first run fires when it is created, and the agent starts the jobs in that same turn. Expect one PR comment that starts **Confirmatory jobs**. It names `example-lab-preview-<sha7>-primary` and `example-lab-preview-<sha7>-replication`, the approved SHA, and you as the approver. The Schedules page shows a jobs check job. It normally expires one day and 30 minutes after it was armed: the longest job cap, 30 minutes, plus one day. It never outlives the review check, which expires 14 days after the agent armed it. Read the actual expiry in the **Confirmatory jobs** comment or on the Schedules page. If it comes before the jobs' caps end, the comment says that you must ask the agent again then. Check a job and its tags yourself:
 
    ```bash
    JOB=example-lab-preview-<sha7>-primary
