@@ -19,6 +19,7 @@
     "sandbox_bedrock_grants": "false"
   },
   "skill_packs": ["strandly.research:skills"],
+  "persona": "strandly.research:persona",
   "deployment_extensions": [],
   "client": {
     "command": "strandly-example-lab",
