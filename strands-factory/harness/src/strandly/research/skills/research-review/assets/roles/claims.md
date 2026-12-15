@@ -14,8 +14,9 @@ report; you change no files.
    bucket, a local path otherwise). The same value at the stated precision is traced. A different
    value is a mismatch. No source is untraced. Evidence you cannot read is a limit, not a mismatch.
 3. **Check the verdict words.** "supported", "not supported" and "inconclusive" in the prose match
-   `verdicts.json`. No word stronger than the interval allows, such as "significant" when the
-   interval crosses zero.
+   `verdicts.json`. A FINDINGS.md status follows PREREG.md's rule for combining the specs: by
+   default the verdict every spec gives, else `inconclusive`. No word stronger than the interval
+   allows, such as "significant" when the interval crosses zero.
 4. **Trace each citation.** Open it with `web_fetch`. Does the source say what the sentence says?
    A missing, wrong or overstated citation is a finding.
 5. **Exploratory labels.** Every sandbox number is labeled exploratory and feeds no verdict.

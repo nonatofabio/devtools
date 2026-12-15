@@ -17,11 +17,13 @@ from strandly.core.constants import (
     SUBAGENT_UNGATED_TOOLS,
     UNSCOPED_BUILTIN_TOOLS,
 )
+from strandly.core.prompt.compose import persona_text
 from strandly.extensions import SHARED_SKILLS_DIR, selected_skill_packs, skills_source_dir
 from strandly.plugins.goal import skill_goals_budget
 from strandly.profiles import Profile
 from strandly.skills import loader
 from strandly.skills.goals import builtin_goals
+from strandly.tools.run_job import RUN_JOB_TOOL_NAME
 from strandly.tools.schedule import SCHEDULE_TOOL_NAME
 from strandly.tools.subagent import load_roles
 from strandly_cli.profile import load_client_profile
@@ -54,7 +56,10 @@ def _role_name(path: Path) -> str:
 def test_the_pack_merges_with_every_builtin_skill_and_shadows_none():
     builtin = {p.parent.name for p in BUILTIN.glob("*/SKILL.md")}
     pack = {p.name for p in PACK_SKILLS}
-    assert pack == {"research-intake", "research-triage", "replicate", "research-review", "lab-brief"}
+    assert pack == {
+        "research-intake", "research-triage", "replicate", "research-review", "lab-brief",
+        "study", "baseline-refresh", "writeup", "lab-meeting",
+    }
     assert not builtin & pack
     assert {p.parent.name for p in MERGED.glob("*/SKILL.md")} == builtin | pack
     assert (MERGED / SHARED_SKILLS_DIR / "work-product-emit.md").is_file()
@@ -77,8 +82,9 @@ def test_skill_front_matter_names_its_directory_and_routes(skill_dir):
 def test_skill_allowed_tools_exist(skill_dir):
     skill = Skill.from_file(skill_dir)
     assert skill.allowed_tools
-    assert not set(skill.allowed_tools) - HARNESS_TOOLS
-    assert "run_job" not in (skill_dir / "SKILL.md").read_text()
+    assert not set(skill.allowed_tools) - HARNESS_TOOLS - {RUN_JOB_TOOL_NAME}
+    # Only the study skill starts confirmatory jobs.
+    assert (RUN_JOB_TOOL_NAME in (skill_dir / "SKILL.md").read_text()) == (skill_dir.name == "study")
 
 
 def test_skill_ships_goals_the_critic_sees_whole(skill_dir):
@@ -227,10 +233,10 @@ def test_intake_skill_and_goals_agree_on_the_fallback_paths():
     assert "`web_fetch` or `web_search`" not in goals
 
 
-def test_docs_name_the_persona_and_where_its_profile_key_comes_from():
+def test_docs_name_the_persona_and_the_profile_key_that_selects_it():
     docs = (REPO / "docs" / "research-lab.md").read_text()
     assert "`strandly.research:persona`" in docs and "`persona` key" in docs
-    assert "persona" not in json.loads(LAB_PROFILE.read_text())  # added once the profile key exists
+    assert json.loads(LAB_PROFILE.read_text())["persona"] == "strandly.research:persona"
 
 
 def test_persona_is_the_lab_colleague_not_strandly():
@@ -247,10 +253,12 @@ def test_the_example_lab_profile_is_the_example_profile_with_the_pack(monkeypatc
     base["deployment"]["name"] = "example-lab"
     base["client"]["command"] = "strandly-example-lab"
     base["skill_packs"] = [PACK]
+    base["persona"] = "strandly.research:persona"
     assert lab == base
 
     profile = Profile.load(LAB_PROFILE)
     assert profile.deployment is not None and profile.runtime_values()["STRANDLY_SKILL_PACKS"] == PACK
+    assert persona_text(profile.runtime_values()["STRANDLY_PERSONA"]) == research.persona().strip()
     assert load_client_profile(LAB_PROFILE).command == "strandly-example-lab"
     monkeypatch.delenv("STRANDLY_SKILL_PACKS", raising=False)
     monkeypatch.setenv("STRANDLY_PROFILE", str(LAB_PROFILE))

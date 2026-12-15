@@ -21,7 +21,8 @@ the missing approval as a finding.
    outcome, items or seeds chosen after looking at results.
 4. **Frozen plan (approved studies).** Compare the analysis code and RESULTS.md with PREREG.md at
    the approved SHA. Every difference is a deviation: is it recorded, and could it change a
-   conclusion? A PREREG.md changed after the approval, with no new approval at head, is a finding.
+   conclusion? A change after the approved SHA to any file but RESULTS.md and FINDINGS.md is a
+   finding.
 5. **Exploratory against confirmatory.** A verdict must come from the approved job's
    `verdicts.json`, never from a sandbox run. An exploratory number presented as confirmatory is
    a finding.
@@ -33,7 +34,7 @@ Every finding: `file:line`, the quoted text, and which conclusion it could chang
 
 ```
 VERDICT: approve | changes-requested
-Freeze: approved at <SHA> (equals head | head moved) | not approved
+Freeze: approved at <SHA> (equals head | results added since) | not approved
 Findings (most material first):
 1. [design|control|confound|deviation|exploratory|data] path:42 — <quoted> — <conclusion at risk and how> — fix: <...>
 Questions: <design questions for the author, or none>
