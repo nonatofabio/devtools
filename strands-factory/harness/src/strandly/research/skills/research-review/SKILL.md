@@ -20,11 +20,27 @@ or negative result is never a finding by itself.
 
 ## Pipeline
 
-1. **Route (you).** `git fetch origin pull/<N>/head:pr-<N>`. Read the diff, PREREG.md, RESULTS.md
-   if present, the question issue, and the approving reviews with their commit SHAs. Record the
-   head and base SHAs and the freeze: did a maintainer approve the current head? No approval yet →
-   the PR is a proposed plan: the passes review PREREG.md at head, the TL;DR reports
-   `Freeze: not approved`, and the missing approval is never a finding. Then pick passes:
+1. **Route (you).** `git fetch origin pull/<N>/head:pr-<N>` and `git checkout pr-<N>`. Read the
+   diff, PREREG.md, RESULTS.md if present, the question issue, and the approving reviews with
+   their commit SHAs. Record the head and base SHAs and the freeze. The candidate is the SHA on
+   the first line of the latest **Confirmatory jobs** comment by your own GitHub login, because
+   the jobs ran there. With no such comment, the candidate is the head. A later approval never
+   moves the freeze. The candidate is the freeze when a maintainer approved it (a reviewer other
+   than you whose `/repos/<owner>/<repo>/collaborators/<login>/permission` role is `admin` or
+   `maintain`), it is an ancestor of the head, and only the study's RESULTS.md and FINDINGS.md
+   changed since. This prints the freeze, or nothing:
+
+   ```bash
+   JOBS_SHA="<the comment's SHA, or empty>" APPROVED="<every SHA a maintainer approved>" STUDY="studies/<slug>"
+   S="${JOBS_SHA:-$(git rev-parse HEAD)}"
+   echo " $APPROVED " | grep -q " $S " && git merge-base --is-ancestor "$S" HEAD \
+     && ! git diff --name-only "$S" HEAD | grep -qvxF -e "$STUDY/RESULTS.md" -e FINDINGS.md && echo "$S"
+   ```
+
+   No freeze and no jobs comment → the PR is a proposed plan: the passes review PREREG.md at head,
+   the TL;DR reports `Freeze: not approved`, and the missing approval is never a finding. No
+   freeze although a jobs comment exists → the jobs no longer match the PR: report
+   `Freeze: not approved` and a 🔴 finding. Then pick passes:
 
    | Pass | Role (`agent_type`) | Model | Run when |
    |---|---|---|---|
@@ -37,7 +53,7 @@ or negative result is never a finding by itself.
    list it, run the methods pass on `advanced` and say so in the review details.
 
 2. **Run the routed passes as parallel `subagent`s.** Each task gets the PR URL, both SHAs, the
-   approved SHA (or `none`), the study directory, the question issue, and the evidence location
+   freeze as the approved SHA (or `none`), the study directory, the question issue, and the evidence location
    RESULTS.md names. Paths, not contents. Pass the role as `agent_type`; don't pass `tools`. If a
    pass fails twice, run it yourself from its role file
    (`skills/research-review/assets/roles/<role>.md`) and say so.
@@ -59,7 +75,7 @@ or negative result is never a finding by itself.
    deployment manages (elsewhere return the draft). Never submit an `APPROVE` review: a
    maintainer's approval freezes the study, and only the PI gives it.
    - TL;DR comment: verdict (approve / changes-requested, as text), one headline, the freeze
-     status (`Freeze: approved at <SHA>` or `Freeze: not approved`), ≤15
+     status (`Freeze: approved at <the freeze SHA>` or `Freeze: not approved`), ≤15
      visible lines. Below the fold in `<details>`: what you verified (SHAs, commands, seeds,
      controls), the passes run and on which model, Questions, and Appendix (nits).
    - Inline comments for 🔴 and the top few 🟡 only. Each: a bold one-line title naming the

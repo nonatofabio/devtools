@@ -8,9 +8,13 @@ number links to the file it came from.
 
 ## Verdicts
 
-| Hypothesis | Verdict | Estimate | Interval | Rule |
-|---|---|---|---|---|
-| H1 | <supported, not supported or inconclusive> | <from verdicts.json> | <from verdicts.json> | <the frozen rule> |
+One row per hypothesis and job spec, then the combined status by PREREG.md's rule for combining
+the specs.
+
+| Hypothesis | Spec | Verdict | Estimate | Interval | Rule |
+|---|---|---|---|---|---|
+| H1 | primary | <supported, not supported or inconclusive> | <from verdicts.json> | <from verdicts.json> | <the frozen rule> |
+| H1 | combined | <the status the combining rule gives> | <the deciding spec's> | <the deciding spec's> | <the combining rule> |
 
 ## What this means
 
@@ -32,4 +36,13 @@ supported one.>
 
 ## FINDINGS.md rows
 
-<the rows this study adds or changes>
+<the rows this study adds, each with its hypothesis, such as `H1 → F7`>
+
+## Refresh comparison
+
+<Only for a refresh, whose PREREG.md's first line is `Refresh of #<N> (<original slug>)`; delete
+this section otherwise. The original columns quote the original FINDINGS.md row.>
+
+| Hypothesis | Original row | Original | Refresh | Change |
+|---|---|---|---|---|
+| H1 | F3 | supported, 0.042 [0.011, 0.073] | not supported, 0.004 [-0.020, 0.028] | ⚠ changed |
