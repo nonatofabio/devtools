@@ -56,7 +56,10 @@ def _role_name(path: Path) -> str:
 def test_the_pack_merges_with_every_builtin_skill_and_shadows_none():
     builtin = {p.parent.name for p in BUILTIN.glob("*/SKILL.md")}
     pack = {p.name for p in PACK_SKILLS}
-    assert pack == {"research-intake", "research-triage", "replicate", "research-review", "lab-brief", "study"}
+    assert pack == {
+        "research-intake", "research-triage", "replicate", "research-review", "lab-brief",
+        "study", "baseline-refresh", "writeup", "lab-meeting",
+    }
     assert not builtin & pack
     assert {p.parent.name for p in MERGED.glob("*/SKILL.md")} == builtin | pack
     assert (MERGED / SHARED_SKILLS_DIR / "work-product-emit.md").is_file()
