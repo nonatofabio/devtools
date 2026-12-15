@@ -50,7 +50,7 @@ The pack adds these skills. You ask in plain language, or name a skill to be exp
 | `replicate` | Check a published number at the paper's scale: the authors' artifact as is, then a reimplementation from the paper | One comment: `Replicated`, `Partially replicated`, `Not replicated`, `Insufficient information`, or `Needs a preregistered study` |
 | `research-review` | Review a study PR with methods, statistics, reproducibility, and claims passes | One review, with findings tiered on whether a fix would change a conclusion |
 | `lab-brief` | Summarize merged studies and new papers in the lab's arXiv categories and venues | A brief file and a TL;DR, every item linked |
-| `baseline-refresh` | Re-run the studies behind findings when a model, dataset, or library version they pin changes | One refresh study PR per affected study, which the `study` skill runs |
+| `baseline-refresh` | Re-run the studies behind findings when a model, dataset, or library version they pin changes | A list of the affected studies, and one refresh branch per request that the `study` skill runs |
 | `writeup` | Draft a report from merged findings | One PR that adds `writeups/<slug>.md`, every claim cited |
 | `lab-meeting` | Prepare the weekly lab meeting: decisions for the PI, study stages, FINDINGS.md changes, open questions | One comment on the program's "Lab meeting" issue, linked from the home channel when it is on |
 
@@ -68,11 +68,9 @@ Each pack skill ships a `GOALS.md` with acceptance criteria for the goal-loop cr
 
 A finding holds for the versions its study pinned. When a model, a dataset, or a library changes, ask for a refresh, for example "use baseline-refresh: datasets 3.0.0 is out, for example-org/lab-program". The skill searches every study for the pin and collects the findings that rest on each affected study.
 
-It opens one refresh study PR per affected study, on the branch `study/<slug>-refresh-<version>`. A refresh is a copy of the study with only the pin lines changed. Its PREREG.md starts with the line `Refresh of #<N> (<original slug>)`. The skill arms the `study` skill's review check for each PR and stops.
+It lists the affected studies and refreshes one per request: the one you name, or the only one. A refresh is a copy of the study with only the pin lines changed, on the branch `study/<slug>-refresh-<version>`. Its PREREG.md starts with the line `Refresh of #<N> (<original slug>)`. The skill pushes the branch and hands it to the `study` skill in the same turn. It opens no PR, requests no review, and arms no check. To refresh another study, ask again.
 
-Each refresh study needs two check jobs in its conversation: the review check, and the jobs check that `study` arms after the approval. A conversation holds at most 10. Before each PR, the skill counts the conversation's active check jobs. It opens at most `min(5, floor((10 - active) / 2))` refresh studies in all. It lists the rest for a later run.
-
-The `study` skill runs each refresh from its pilot step, with no new triage. The PI approves, the jobs run, and the results land in RESULTS.md and FINDINGS.md. RESULTS.md gets a `## Refresh comparison` section with each hypothesis, its original row and its new verdict. A changed status is marked `⚠ changed`. The new FINDINGS.md rows name the original rows. Nobody edits an old row. Whether to retract the original finding is the PI's decision.
+The `study` skill runs the refresh from its pilot step, with no new triage. It then opens the PR and requests the PI's review. The PI approves, the jobs run, and the results land in RESULTS.md and FINDINGS.md. RESULTS.md gets a `## Refresh comparison` section with each hypothesis, its original row and its new verdict. A changed status is marked `⚠ changed`. The new FINDINGS.md rows name the original rows. Nobody edits an old row. Whether to retract the original finding is the PI's decision.
 
 ## Write up findings
 
@@ -84,13 +82,13 @@ Before the pull request opens, the `research-review/claims` pass traces every nu
 
 `lab-meeting` writes the notes for the PI's weekly meeting, one comment per program repository. The notes list the decisions only the PI can make and the open study PRs with their stage. They also list the FINDINGS.md changes since the previous meeting and the open questions. The skill changes nothing else.
 
-A study's stage is `awaiting approval`, `approved, jobs not started`, `jobs running`, `results under review`, or `ready to merge`. A study is `ready to merge` only when all of these hold:
+A study's stage is `awaiting approval`, `approved, jobs not started`, `jobs running`, `results under review`, or `ready to merge`. Three stages trust only maintainers and the agent's own GitHub login:
 
-- The agent's own review at the head commit states the verdict `approve` and a `Freeze:` line with a commit. A review by anyone else does not count.
-- That commit is the latest maintainer approval, and only `studies/<slug>/RESULTS.md` and `FINDINGS.md` changed after it.
-- No review thread is unresolved, and no maintainer's latest review requests changes.
+- `approved, jobs not started` needs an approval at the head commit by a maintainer, a collaborator with the `admin` or `maintain` role.
+- `jobs running` needs a **Confirmatory jobs** comment by the agent's own GitHub login. The commit it names must have a maintainer's approval.
+- `ready to merge` needs the agent's own review at the head commit, with the verdict `approve` and a `Freeze:` line. The freeze must be the commit the **Confirmatory jobs** comment names. Only `studies/<slug>/RESULTS.md` and `FINDINGS.md` may have changed after it. No review thread may be unresolved, and no maintainer's latest review may request changes.
 
-Each meeting's window starts when the agent posted the previous meeting's notes, so a missed or extra meeting loses nothing. The first meeting looks back 7 days. The notes state the cutoff and where it came from.
+Each meeting's window starts at the agent's previous notes comment on any issue titled "Lab meeting", open or closed. So a missed or extra meeting loses nothing, and closing the issue keeps the cutoff. The first meeting looks back 7 days. The notes state the cutoff and where it came from.
 
 Ask for the weekly job in Slack, the portal, or a GitHub mention: "every Monday at 9:00 London time, run lab-meeting for example-org/lab-program". The agent's `schedule` tool then creates the job with this request:
 
@@ -101,7 +99,7 @@ Ask for the weekly job in Slack, the portal, or a GitHub mention: "every Monday 
  "session_mode": "per-run", "notify": "none"}
 ```
 
-Each run comments on the open issue titled "Lab meeting" in each program repository, and creates that issue the first time. With `notify` set to `none`, the job has no fixed destination. When the [home channel](using-strands-factory.md#home-channel) is on, each run also posts one notification there, with a title and a link to each notes comment.
+Each run comments on the open issue titled "Lab meeting" in each program repository, and creates one when none is open. With `notify` set to `none`, the job has no fixed destination. When the [home channel](using-strands-factory.md#home-channel) is on, each run also posts one notification there, with a title and a link to each notes comment.
 
 Like every recurring job, the lab meeting expires 90 days after it is created, changed, or resumed ([Schedule work](using-strands-factory.md#schedule-work)). Resume it on the portal's Schedules page, or ask the agent to.
 

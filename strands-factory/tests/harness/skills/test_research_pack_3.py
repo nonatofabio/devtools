@@ -16,7 +16,6 @@ from fake_schedules import FakeDynamoDB, FakeScheduler
 from strandly import research
 from strandly.core.context import RUN_CONTEXT_STATE_KEY, SLACK_CHANNEL_KEY, RuntimeContext
 from strandly.ops.schedules import dispatch
-from strandly.ops.schedules.checks import MAX_CHECKS_PER_SESSION
 from strandly.ops.schedules.model import KIND_RECURRING
 from strandly.ops.schedules.service import ScheduleService, builtin_skill_names
 from strandly.ops.schedules.store import JobStore
@@ -92,61 +91,39 @@ def test_lab_meeting_reads_the_markers_study_and_writeup_write():
     assert "⚠ UNSUPPORTED" in meeting
 
 
-# ---- baseline-refresh: open the refresh PRs within the conversation's check-job capacity -------------
+# ---- baseline-refresh: one branch per request, handed to `study` (WAVE2-FIX2 I) ----------------
 
 
-def _capacity_rule() -> str:
-    (rule,) = set(re.findall(r"`(min\([^`]*opened[^`]*\))`", _text("baseline-refresh")))
-    assert f"`{rule}`" in _text("baseline-refresh", "GOALS.md")
-    return rule
-
-
-def _capacity(active: int, opened: int) -> int:
-    # The rule is the skill's own text, evaluated with no builtins but `min`.
-    return eval(_capacity_rule(), {"__builtins__": {}, "min": min}, {"active": active, "opened": opened})
-
-
-@pytest.mark.parametrize("occupied", range(MAX_CHECKS_PER_SESSION + 1))
-def test_refreshes_fit_the_checks_already_armed_in_the_conversation(occupied):
-    active, opened = occupied, 0
-    while _capacity(active, opened) >= 1:  # rechecked before each PR
-        active, opened = active + 1, opened + 1  # the PR's review check is armed now
-        assert active + opened <= MAX_CHECKS_PER_SESSION  # ...and each PR's jobs check still fits
-    assert opened == min(5, (MAX_CHECKS_PER_SESSION - occupied) // 2)
-
-
-def test_a_check_armed_between_refresh_prs_lowers_the_rest():
-    assert [_capacity(a, 0) for a in (0, 1, 3, 8, 9)] == [5, 4, 3, 1, 0]
-    # Two PRs opened, then three unrelated checks: one more PR fits, and all jobs checks still do.
-    assert _capacity(2 + 3, 2) == 1 and _capacity(6, 3) == 0
-
-
-def test_a_refresh_pr_is_a_study_entry_the_review_check_hands_to_study():
-    skill = _text("baseline-refresh")
+def test_baseline_refresh_pushes_one_branch_and_hands_it_to_study_without_a_pr_or_check():
+    skill, goals = _text("baseline-refresh"), _text("baseline-refresh", "GOALS.md")
+    # It cannot open a PR's review wait or arm a check: no schedule tool, and the text forbids both.
+    assert "schedule" not in set(Skill.from_file(SKILLS / "baseline-refresh").allowed_tools or ())
+    assert "schedule(" not in skill and "`study <repo>#<n>" not in skill
+    assert "Open no PR, request no review, and arm no check" in skill
+    assert "opened no PR, requested no review, armed no check" in goals
     assert "`study/<refresh slug>`" in skill and "`<slug>-refresh-<version>`" in skill
     assert "`Refresh of #<PR> (<slug>)`" in skill and "first line" in skill
-    assert "arm its **Review check**" in skill and "`study <repo>#<n> review`" in skill
-    assert "Start no pilot and no job, and write no RESULTS.md or FINDINGS.md row" in skill
-    assert "Refresh of #<N> (<original slug>)" in DOCS
+    assert "Load `study` with `skills`" in skill and "same turn" in goals
+    assert "At most one study was refreshed" in goals and "ask which one, and stop" in skill
+    assert "capacity" not in (skill + goals).lower()
+    assert "Refresh of #<N> (<original slug>)" in DOCS and "opens no PR" in DOCS
 
 
-# ---- lab-meeting: ready to merge (WAVE2-FIX D) --------------------------------------------------
+# ---- lab-meeting: stages trust only maintainers and the agent's own login (WAVE2-FIX2 J) ---------
 
 
-def _ready_conditions() -> list[str]:
-    block = _text("lab-meeting").split("**Ready to merge**, all of these.")[1].split("\n4. ")[0]
-    return [" ".join(b.split()) for b in block.split("\n   - ")[1:]]
-
-
-def test_ready_to_merge_states_each_condition_of_the_contract():
-    own, freeze, threads, decisions = _ready_conditions()
-    for token in ("Your latest review", "head SHA", "`approve`", "`changes-requested`", "`Freeze:`", "any other author never counts"):
-        assert token in own
-    for token in ("latest maintainer `APPROVED` review", "ancestor", "git merge-base --is-ancestor", "git diff --name-only", "only `studies/<slug>/RESULTS.md` and `FINDINGS.md`"):
-        assert token in freeze
-    assert "`isResolved: false`" in threads
-    assert "maintainer's latest review" in decisions and "`CHANGES_REQUESTED`" in decisions
-    assert "`admin` or `maintain`" in _text("lab-meeting")
+def test_the_stage_rules_state_each_condition_of_the_contract():
+    skill = " ".join(_text("lab-meeting").split())
+    for token in (
+        "`admin` or `maintain`", "your own latest comment that starts with **Confirmatory jobs**",
+        "when a maintainer's `APPROVED` review is at that SHA", "A comment by any other author",
+        "| `jobs running` | The PR has a jobs SHA", "| `approved, jobs not started` | A maintainer's `APPROVED` review is at the head SHA |",
+        "Your latest review whose commit is the head SHA", "`approve`", "`changes-requested`",
+        "any other author never counts", "S equals the jobs SHA", "git merge-base --is-ancestor",
+        "lists only `studies/<slug>/RESULTS.md` and `FINDINGS.md`", "never moves the freeze",
+        "`isResolved: false`", "No maintainer's latest review",
+    ):
+        assert token in skill, token
 
 
 ME, PI, BOB = "example-lab", "example-pi", "example-collaborator"
@@ -154,19 +131,30 @@ MAINTAINERS = {PI}
 RESULTS_ONLY = ["studies/s/RESULTS.md", "FINDINGS.md"]
 
 
+def _approved_by_maintainer(pr: dict, sha: str) -> bool:
+    return any(r["author"] in MAINTAINERS and r["state"] == "APPROVED" and r["commit"] == sha for r in pr["reviews"])
+
+
+def _jobs_sha(pr: dict) -> str | None:
+    """Step 3's jobs SHA: the agent's own latest Confirmatory jobs comment, at a maintainer-approved SHA."""
+    own = [c for c in pr["comments"] if c["author"] == ME and c["body"].startswith("**Confirmatory jobs**")]
+    sha = own[-1]["body"].split()[-1] if own else None
+    return sha if sha and _approved_by_maintainer(pr, sha) else None
+
+
 def _ready(pr: dict) -> bool:
-    """WAVE2-FIX D as the four conditions in lab-meeting/SKILL.md."""
+    """The Ready to merge conditions in lab-meeting/SKILL.md, with rule G for the freeze."""
     own = [r for r in pr["reviews"] if r["author"] == ME and r["commit"] == pr["head"]]
     m = re.search(r"Freeze: approved at ([0-9a-f]+)", own[-1]["body"]) if own else None
     if not m or not re.search(r"^Verdict: approve\b", own[-1]["body"], re.MULTILINE):
         return False
-    approvals = [r for r in pr["reviews"] if r["author"] in MAINTAINERS and r["state"] == "APPROVED" and r["commit"] in pr["ancestors"]]
     latest = {}
     for r in pr["reviews"]:
         if r["author"] in MAINTAINERS and r["state"] in ("APPROVED", "CHANGES_REQUESTED"):
             latest[r["author"]] = r["state"]
+    freeze = m.group(1)
     return (
-        bool(approvals) and approvals[-1]["commit"] == m.group(1) and set(pr["changed_since"][m.group(1)]) <= set(RESULTS_ONLY)
+        freeze == _jobs_sha(pr) and freeze in pr["ancestors"] and set(pr["changed_since"][freeze]) <= set(RESULTS_ONLY)
         and not pr["unresolved"] and "CHANGES_REQUESTED" not in latest.values()
     )
 
@@ -175,8 +163,8 @@ def _stage(pr: dict) -> str:
     when = {
         "ready to merge": _ready,
         "results under review": lambda p: "studies/s/RESULTS.md" in p["files"],
-        "jobs running": lambda p: any(c.startswith("**Confirmatory jobs**") for c in p["comments"]),
-        "approved, jobs not started": lambda p: any(r["state"] == "APPROVED" and r["commit"] == p["head"] for r in p["reviews"]),
+        "jobs running": lambda p: _jobs_sha(p) is not None,
+        "approved, jobs not started": lambda p: _approved_by_maintainer(p, p["head"]),
         "awaiting approval": lambda p: True,
     }
     stages = re.findall(r"^   \| `([a-z, ]+)` \|", _text("lab-meeting"), re.MULTILINE)
@@ -184,78 +172,106 @@ def _stage(pr: dict) -> str:
     return next(name for name in stages if when[name](pr))
 
 
+def _review(author: str, state: str, commit: str, body: str = "") -> dict:
+    return {"author": author, "state": state, "commit": commit, "body": body}
+
+
+JOBS = {"author": ME, "body": "**Confirmatory jobs** at aaa"}
+PI_AT_AAA = _review(PI, "APPROVED", "aaa")
+OWN = _review(ME, "COMMENTED", "bbb", "Verdict: approve\nFreeze: approved at aaa")
+
+
 def _pr(**change) -> dict:
-    review = {"author": ME, "state": "COMMENTED", "commit": "bbb", "body": "Verdict: approve\nFreeze: approved at aaa"}
     pr = {
-        "head": "bbb", "ancestors": {"aaa", "bbb"}, "files": RESULTS_ONLY, "unresolved": False,
-        "comments": ["**Confirmatory jobs** at aaa"], "changed_since": {"aaa": RESULTS_ONLY, "000": RESULTS_ONLY + ["studies/s/run.py"]},
-        "reviews": [{"author": PI, "state": "APPROVED", "commit": "aaa", "body": ""}, review],
+        "head": "bbb", "ancestors": {"aaa", "bbb"}, "files": RESULTS_ONLY, "unresolved": False, "comments": [JOBS],
+        "changed_since": {"aaa": RESULTS_ONLY, "bbb": []}, "reviews": [PI_AT_AAA, OWN],
     }
     pr.update(change)
     return pr
+
+
+PREREG_ONLY = {"files": ["studies/s/PREREG.md"], "head": "aaa", "ancestors": {"aaa"}}
 
 
 @pytest.mark.parametrize(
     ("change", "stage"),
     [
         ({}, "ready to merge"),
+        # A later maintainer approval of the results commit never moves the freeze.
+        ({"reviews": [PI_AT_AAA, _review(PI, "APPROVED", "bbb"), OWN]}, "ready to merge"),
+        # A non-maintainer's CHANGES_REQUESTED is not a maintainer decision.
+        ({"reviews": [PI_AT_AAA, OWN, _review(BOB, "CHANGES_REQUESTED", "bbb")]}, "ready to merge"),
         # The agent's own review says changes-requested, though it carries a Freeze line.
-        ({"reviews": [_pr()["reviews"][0], {**_pr()["reviews"][1], "body": "Verdict: changes-requested\nFreeze: approved at aaa"}]}, "results under review"),
+        ({"reviews": [PI_AT_AAA, {**OWN, "body": "Verdict: changes-requested\nFreeze: approved at aaa"}]}, "results under review"),
         # Another collaborator's COMMENT review with the same text never counts.
-        ({"reviews": [_pr()["reviews"][0], {**_pr()["reviews"][1], "author": BOB}]}, "results under review"),
-        # The agent's review is of an older head.
-        ({"head": "ccc", "ancestors": {"aaa", "bbb", "ccc"}}, "results under review"),
-        # The freeze SHA is not the latest maintainer approval, or code changed after it.
-        ({"reviews": [*_pr()["reviews"][:1], {"author": PI, "state": "APPROVED", "commit": "bbb", "body": ""}, _pr()["reviews"][1]]}, "results under review"),
+        ({"reviews": [PI_AT_AAA, {**OWN, "author": BOB}]}, "results under review"),
+        ({"head": "ccc", "ancestors": {"aaa", "bbb", "ccc"}}, "results under review"),  # review of an older head
+        # The Freeze line names a commit other than the jobs SHA.
+        ({"reviews": [PI_AT_AAA, _review(PI, "APPROVED", "bbb"), {**OWN, "body": "Verdict: approve\nFreeze: approved at bbb"}]}, "results under review"),
+        ({"comments": [{**JOBS, "author": BOB}]}, "results under review"),  # a foreign jobs comment
         ({"changed_since": {"aaa": [*RESULTS_ONLY, "studies/s/analyze.py"]}}, "results under review"),
         ({"unresolved": True}, "results under review"),
         # A maintainer's latest decision requests changes; a later comment-only review does not clear it.
-        ({"reviews": [*_pr()["reviews"], {"author": PI, "state": "CHANGES_REQUESTED", "commit": "bbb", "body": ""}, {"author": PI, "state": "COMMENTED", "commit": "bbb", "body": ""}]}, "results under review"),
-        # A non-maintainer's CHANGES_REQUESTED is not a maintainer decision.
-        ({"reviews": [*_pr()["reviews"], {"author": BOB, "state": "CHANGES_REQUESTED", "commit": "bbb", "body": ""}]}, "ready to merge"),
-        ({"files": ["studies/s/PREREG.md"], "reviews": [], "comments": ["**Confirmatory jobs** at aaa"]}, "jobs running"),
-        ({"files": ["studies/s/PREREG.md"], "reviews": [{"author": PI, "state": "APPROVED", "commit": "bbb", "body": ""}], "comments": []}, "approved, jobs not started"),
-        ({"files": ["studies/s/PREREG.md"], "reviews": [], "comments": []}, "awaiting approval"),
+        ({"reviews": [PI_AT_AAA, OWN, _review(PI, "CHANGES_REQUESTED", "bbb"), _review(PI, "COMMENTED", "bbb")]}, "results under review"),
+        ({**PREREG_ONLY, "reviews": [PI_AT_AAA]}, "jobs running"),
+        # A foreign Confirmatory jobs comment, or the agent's own at a SHA no maintainer approved.
+        ({**PREREG_ONLY, "reviews": [], "comments": [{**JOBS, "author": BOB}]}, "awaiting approval"),
+        ({**PREREG_ONLY, "reviews": [_review(BOB, "APPROVED", "aaa")]}, "awaiting approval"),
+        ({**PREREG_ONLY, "reviews": [PI_AT_AAA], "comments": []}, "approved, jobs not started"),
+        ({**PREREG_ONLY, "reviews": [_review(BOB, "APPROVED", "aaa")], "comments": []}, "awaiting approval"),  # a foreign approval
+        ({**PREREG_ONLY, "reviews": [], "comments": []}, "awaiting approval"),
     ],
 )
-def test_only_an_approving_own_review_at_a_valid_freeze_is_ready_to_merge(change, stage):
+def test_only_maintainers_and_the_agents_own_login_move_a_study_stage(change, stage):
     assert _stage(_pr(**change)) == stage
 
 
-# ---- lab-meeting: the window starts at the previous notes (WAVE2-FIX E) ------------------------
+# ---- lab-meeting: the window starts at the previous notes on any Lab meeting issue (J) -------------
 
 
-def _cutoff(comments: list[dict], now: datetime) -> tuple[datetime, str]:
+def _cutoff(issues: list[dict], now: datetime) -> tuple[datetime, str]:
     """The rule in lab-meeting/SKILL.md step 1."""
-    notes = [c for c in comments if c["author"] == ME and c["body"].startswith("# Lab meeting:")]
+    notes = sorted(
+        (c for i in issues if i["title"] == "Lab meeting" for c in i["comments"]
+         if c["author"] == ME and c["body"].startswith("# Lab meeting:")),
+        key=lambda c: c["created_at"],
+    )
     return (notes[-1]["created_at"], notes[-1]["url"]) if notes else (now - timedelta(days=7), "first meeting")
 
 
-def test_the_window_starts_at_the_previous_notes_comment():
+def test_the_window_starts_at_the_previous_notes_on_any_lab_meeting_issue():
     skill = _text("lab-meeting")
-    window = skill.split("1. **Window.**")[1].split("\n2. ")[0]
-    for token in ("`createdAt` of its latest comment whose author is your login", "starts with `# Lab meeting:`", "7 days before now", '"first meeting"'):
-        assert token in " ".join(window.split())
-    assert "--since=<cutoff>" in skill and "the 7 days before now" not in skill
+    window = " ".join(skill.split("1. **Window.**")[1].split("\n2. ")[0].split())
+    for token in ("open or closed", 'is:issue in:title "Lab meeting"', "on any of them", "author is your login",
+                  "starts with `# Lab meeting:`", "7 days before now", '"first meeting"'):
+        assert token in window, token
+    assert "is:open" not in skill and "--since=<cutoff>" in skill
     notes = re.search(r"```markdown\n(.*?)```", skill, re.DOTALL).group(1).splitlines()
     assert notes[0].startswith("# Lab meeting:")  # what the next meeting looks for
     assert any(line.startswith("Window: <cutoff>") and "Cutoff:" in line for line in notes)
-    assert "post that program's full notes as one comment" in " ".join(skill.split()).lower()
-    assert "link each program's notes comment" in skill and "since the previous meeting" in DOCS
+    flat = " ".join(skill.split())
+    assert "on the open issue titled exactly `Lab meeting`. None open → create one" in flat
+    assert "link each program's notes comment" in skill and "open or closed" in DOCS
 
     week = timedelta(days=7)
 
     def mine(days: int, body: str = "# Lab meeting: x") -> dict:
         return {"author": ME, "body": body, "created_at": NOW - timedelta(days=days), "url": f"c{days}"}
 
+    def issue(*comments: dict, title: str = "Lab meeting", state: str = "OPEN") -> dict:
+        return {"title": title, "state": state, "comments": list(comments)}
+
     assert _cutoff([], NOW) == (NOW - week, "first meeting")
-    assert _cutoff([mine(14)], NOW) == (NOW - 2 * week, "c14")  # a missed week is still covered
-    assert _cutoff([mine(7), mine(2)], NOW) == (NOW - timedelta(days=2), "c2")  # an extra meeting moves it
-    assert _cutoff([mine(7), mine(1, "thanks"), {**mine(1), "author": BOB}], NOW) == (NOW - week, "c7")
+    assert _cutoff([issue(mine(14))], NOW) == (NOW - 2 * week, "c14")  # a missed week is still covered
+    assert _cutoff([issue(mine(7), mine(2))], NOW) == (NOW - timedelta(days=2), "c2")  # an extra meeting moves it
+    assert _cutoff([issue(mine(7), mine(1, "thanks"), {**mine(1), "author": BOB})], NOW) == (NOW - week, "c7")
+    # The meeting issue was closed after the last notes; a new open one has none yet.
+    assert _cutoff([issue(mine(21), state="CLOSED"), issue()], NOW) == (NOW - 3 * week, "c21")
+    assert _cutoff([issue(mine(2), title="Lab meeting notes")], NOW) == (NOW - week, "first meeting")
 
 
 def test_refresh_and_writeup_never_rewrite_a_finding():
     refresh, writeup = _text("baseline-refresh"), _text("writeup")
-    assert "Nobody edits an old row" in refresh and "changed no RESULTS.md or FINDINGS.md" in _text("baseline-refresh", "GOALS.md")
-    assert "`study`" in refresh and "Never merge" in refresh and "Never merge" in writeup
+    assert "Nobody edits an old row" in refresh and "changed no FINDINGS.md row" in _text("baseline-refresh", "GOALS.md")
+    assert "`study`" in refresh and "never merge" in refresh and "Never merge" in writeup
     assert "`research-review/claims`" in writeup and "No new analysis" in writeup
