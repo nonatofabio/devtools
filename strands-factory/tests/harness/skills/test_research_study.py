@@ -363,7 +363,7 @@ def test_the_refresh_entry_hands_off_pins_and_marks_a_change():
         "`diff -r studies/<original slug> studies/<slug>`",
         "one entry `## R<n>: rerun of T<m>` per test",
         "specs `r<m>` or `r<m>-<suffix>`",
-        "fails when an old pin remains",
+        "It writes nothing and fails when a pin is left in a block",
         "Run step 3, then step 4",
         "with VALIDATION.md, every validation spec (step 7)",
         "`⚠ changed` when the learning no longer holds",
@@ -464,6 +464,44 @@ def test_the_refresh_script_moves_a_pin_held_as_a_number_and_inside_strings_of_o
     ]
 
 
+def test_the_refresh_script_changes_only_values_that_name_the_artifact(tmp_path):
+    # The reviewer's case: seed 2.1 holds the old pin but names neither tinylib nor a version.
+    block = T1.replace(
+        '"args": {"seed": 1, "model": "example-org/tiny@v1.0", "data": "squad-v1.0.1"}',
+        '"args": {"library_version": 2.1, "image": "tinylib-2.1-py3", "seed": 2.1, "other": "squad-v1.0.1"}',
+    )
+    assert block != T1
+    run, refresh = _refresh(tmp_path / "tinylib", "Pin: tinylib 2.1 -> 2.2\n", "T1", t1=block)
+    assert run.returncode == 0, run.stderr
+    assert _r1(refresh)["args"] == {"library_version": 2.2, "image": "tinylib-2.2-py3", "seed": 2.1, "other": "squad-v1.0.1"}
+    kept = [line for line in run.stdout.splitlines() if line.startswith("kept ")]
+    assert kept == ["kept r1 args.seed: 2.1 (no artifact name or version key)"]
+    assert "- Kept, with no artifact name or version key:\n  - `r1` `args.seed`: 2.1\n" in (refresh / "NOTEBOOK.md").read_text()
+    # A small integer pin leaves counts alone: only the version key and the named string change.
+    block = T1.replace('"args": {"seed": 1, "model": "example-org/tiny@v1.0", "data": "squad-v1.0.1"}',
+                       '"args": {"model_version": 3, "replicates": 3, "model": "model-3"}')
+    run, refresh = _refresh(tmp_path / "model", "Pin: model 3 -> 4\n", "T1", t1=block)
+    assert run.returncode == 0, run.stderr
+    assert _r1(refresh)["args"] == {"model_version": 4, "replicates": 3, "model": "model-4"}
+    assert "kept r1 args.replicates: 3 (no artifact name or version key)" in run.stdout
+    # Names compare in lowercase with separators removed.
+    block = T1.replace('"seed": 1', '"seed": 1, "TinyLib": "x", "pkg": "Tiny-Lib==2.1"')
+    run, refresh = _refresh(tmp_path / "case", "Pin: tinylib 2.1 -> 2.2\n", "T1", t1=block)
+    assert run.returncode == 0, run.stderr
+    assert _r1(refresh)["args"]["pkg"] == "Tiny-Lib==2.2"
+    # In the code, only a line that names the artifact is a missed pin: a bare 2.1 is not.
+    numeric = T1.replace('"seed": 1', '"seed": 1, "library_version": 2.1')
+    run, refresh = _refresh(tmp_path / "code", "Pin: tinylib 2.1 -> 2.2\n", "T1", t1=numeric, code="ALPHA = 2.1\n")
+    assert run.returncode == 0, run.stderr
+    # A pin left in a block fails too (here the new pin still holds the old one).
+    run, refresh = _refresh(tmp_path / "left", "Pin: tinylib 2.1 -> 2.1\n", "T1", t1=numeric)
+    assert run.returncode != 0 and "r1 args.library_version: 2.1" in run.stderr
+    assert "## R" not in (refresh / "NOTEBOOK.md").read_text()
+    entry = _flat(SKILL).split("**Refresh entry.**", 1)[1].split("2. **Code.**", 1)[0]
+    assert "A value is a pin only when it holds the old pin (inside a string, or as an equal number) and names the artifact" in entry
+    assert "Names compare in lowercase with every character outside `a-z0-9` removed" in entry
+
+
 def test_the_refresh_script_fails_and_writes_nothing_when_an_old_pin_remains(tmp_path):
     for i, (pins, tests, code, requirements, why) in enumerate([
         ("Pin: example-org/tiny v1.0 -> v1.1\n", ("T1",), "M = 'example-org/tiny@v1.0'\n", "", "run.py:1"),  # a missed line
@@ -477,8 +515,8 @@ def test_the_refresh_script_fails_and_writes_nothing_when_an_old_pin_remains(tmp
         assert "tiny@v1.0" in (refresh / "VALIDATION.md").read_text()
     entry = _flat(SKILL).split("**Refresh entry.**", 1)[1].split("2. **Code.**", 1)[0]
     assert "by hand" not in entry  # no manual recovery: there is no R block to edit
-    assert "as a number when a value equals a numeric old pin" in entry
-    assert "It prints one line per change (spec, key path, old, new), and each R entry lists its changes" in entry
+    assert "a line of another file in the refresh study holds both the artifact name and the old pin" in entry
+    assert "It prints one line per change (spec, key path, old, new) and one `kept` line per kept value, and each R entry lists both" in entry
 
 
 def test_every_jobs_check_lasts_through_a_long_study():

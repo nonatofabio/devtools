@@ -104,11 +104,15 @@ requester to ask again here.
    run this script with the T IDs that the FINDINGS.md rows of #<N> cite (status not
    `retracted`). It adds one entry `## R<n>: rerun of T<m>` per test, with T<m>'s job blocks
    under specs `r<m>` or `r<m>-<suffix>`. It parses each copied block and each VALIDATION.md
-   block as strict JSON and changes the old pin to the new one at every place: inside each
-   string, and as a number when a value equals a numeric old pin. It prints one line per change
-   (spec, key path, old, new), and each R entry lists its changes. It writes nothing and fails
-   when an old pin remains anywhere in the refresh study, for example in the code or in
-   `requirements.txt`. Then tell the requester which file `baseline-refresh` missed, and stop.
+   block as strict JSON and walks it. A value is a pin only when it holds the old pin (inside a
+   string, or as an equal number) and names the artifact: the string contains the artifact name,
+   or a part of its key path contains the artifact name or `version`. Names compare in lowercase
+   with every character outside `a-z0-9` removed. It changes each pin to the new one and keeps
+   every other value that holds the old pin. It prints one line per change (spec, key path, old,
+   new) and one `kept` line per kept value, and each R entry lists both. It writes nothing and
+   fails when a pin is left in a block, or when a line of another file in the refresh study holds
+   both the artifact name and the old pin, for example in the code or `requirements.txt`. Then
+   tell the requester which file `baseline-refresh` missed, and stop.
 
    ```bash
    python3 - <scratch>/pins.txt studies/<original slug>/NOTEBOOK.md studies/<slug> <T1 T3 ...> <<'EOF'
@@ -116,7 +120,9 @@ requester to ask again here.
    from pathlib import Path
    pins_file, original, study, *tests = sys.argv[1:]
    pins = [re.fullmatch(r"Pin: (\S+) (\S+) -> (\S+)", line.strip()) for line in open(pins_file) if line.strip()]
-   if not pins or not all(pins) or not tests:
+   def norm(text):
+       return re.sub(r"[^a-z0-9]", "", str(text).lower())
+   if not pins or not all(pins) or not all(norm(p[1]) for p in pins) or not tests:
        sys.exit("Give one or more `Pin: <artifact> <old> -> <new>` lines and one or more T IDs.")
    def number(text):
        try:
@@ -127,22 +133,37 @@ requester to ask again here.
    def as_new(new):
        x = number(new)
        return new if x is None else int(x) if x.is_integer() else x
-   olds = [(re.compile(rf"(?<![\w.]){re.escape(p[2])}(?![\w.])"), p[2], p[3]) for p in pins]
+   olds = [(re.compile(rf"(?<![\w.]){re.escape(p[2])}(?![\w.])"), p[2], p[3], norm(p[1])) for p in pins]
    block = re.compile(r"^```job (\S+)\n(.*?)^```", re.M | re.S)
-   changes = []
+   changes, kept, left = [], [], []
+   def holds(value, old, old_text):
+       if isinstance(value, str):
+           return bool(old.search(value))
+       return isinstance(value, (int, float)) and not isinstance(value, bool) and value == number(old_text)
+   def names(value, path, artifact):
+       parts = [norm(part) for part in re.split(r"[.\[\]]", path) if part]
+       return (isinstance(value, str) and artifact in norm(value)) or any(artifact in x or "version" in x for x in parts)
    def walk(value, spec, path):
        if isinstance(value, dict):
            return {k: walk(v, spec, f"{path}.{k}" if path else k) for k, v in value.items()}
        if isinstance(value, list):
            return [walk(v, spec, f"{path}[{i}]") for i, v in enumerate(value)]
        out = value
-       for old, old_text, new in olds:
-           if isinstance(out, str):
+       for old, old_text, new, artifact in olds:
+           if not holds(out, old, old_text):
+               continue
+           if not names(out, path, artifact):
+               kept.append((spec, path, out))
+           elif isinstance(out, str):
                out = old.sub(lambda _, new=new: new, out)
-           elif isinstance(out, (int, float)) and not isinstance(out, bool) and out == number(old_text):
+           else:
                out = as_new(new)
        if out != value or type(out) is not type(value):
            changes.append((spec, path, value, out))
+           print(f"{spec} {path}: {json.dumps(value)} -> {json.dumps(out)}")
+       for old, old_text, _, artifact in olds:
+           if holds(out, old, old_text) and names(out, path, artifact):
+               left.append(f"{spec} {path}: {json.dumps(out)}")
        return out
    def strict(pairs):
        if len({k for k, _ in pairs}) != len(pairs):
@@ -156,30 +177,32 @@ requester to ask again here.
    entries = re.split(r"^(?=## )", Path(original).read_text(), flags=re.M)
    notebook, validation = Path(study, "NOTEBOOK.md"), Path(study, "VALIDATION.md")
    text = {notebook: notebook.read_text()}
-   scan = dict(text)  # what the old-pin check reads: never the listed old values
+   scan = dict(text)  # what the line check reads: no block, and never the listed old values
    for n, test in enumerate(tests, 1):
        entry = next((e for e in entries if e.startswith(f"## {test}:")), None)
        blocks = block.findall(entry or "")
        if not blocks:
            sys.exit(f"{original} has no {test} entry with a job block.")
-       first = len(changes)
+       first, first_kept = len(changes), len(kept)
        copied = "".join(f"\n```job r{spec[1:]}\n{swap(f'r{spec[1:]}', body)}```\n" for spec, body in blocks)
        new = ", ".join(f"{p[1]} {p[3]}" for p in pins)
        listed = "".join(f"  - `{s}` `{k}`: {json.dumps(a)} -> {json.dumps(b)}\n" for s, k, a, b in changes[first:])
        listed = listed or "  - none\n"
-       scan[notebook] += copied
+       held = "".join(f"  - `{s}` `{k}`: {json.dumps(v)}\n" for s, k, v in kept[first_kept:]) or "  - none\n"
        text[notebook] += (f"\n## R{n}: rerun of {test}\n\nPlan:\n- Hypothesis: the learning of {test} holds with the new pins.\n"
                           f"- Design: {test}'s job blocks, with these pins changed: {new}.\n"
                           f"- Pins changed in the blocks:\n{listed}"
+                          f"- Kept, with no artifact name or version key:\n{held}"
                           f"- If it holds: keep the learning. If it fails: mark it `⚠ changed`.\n{copied}")
    if validation.exists():
-       text[validation] = scan[validation] = block.sub(
-           lambda m: f"```job {m[1]}\n{swap(m[1], m[2])}```", validation.read_text())
-   for spec, key, a, b in changes:
-       print(f"{spec} {key}: {json.dumps(a)} -> {json.dumps(b)}")
-   left = [f"{path}:{i}: {old_text}" for path in Path(study).rglob("*") if path.is_file()
-           for i, line in enumerate(scan.get(path, path.read_text(errors="replace")).splitlines(), 1)
-           for old, old_text, _ in olds if old.search(line)]
+       text[validation] = block.sub(lambda m: f"```job {m[1]}\n{swap(m[1], m[2])}```", validation.read_text())
+   def blank(body):  # a block is checked by its walk, so keep only its line count
+       return block.sub(lambda m: "\n" * m[0].count("\n"), body)
+   for spec, key, value in kept:
+       print(f"kept {spec} {key}: {json.dumps(value)} (no artifact name or version key)")
+   left += [f"{path}:{i}: {old_text}" for path in Path(study).rglob("*") if path.is_file()
+            for i, line in enumerate(blank(scan.get(path, path.read_text(errors="replace"))).splitlines(), 1)
+            for old, old_text, _, artifact in olds if old.search(line) and artifact in norm(line)]
    if left:
        sys.exit("An old pin remains, nothing written:\n" + "\n".join(left))
    for path, body in text.items():
