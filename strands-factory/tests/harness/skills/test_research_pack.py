@@ -23,7 +23,7 @@ from strandly.plugins.goal import skill_goals_budget
 from strandly.profiles import Profile
 from strandly.skills import loader
 from strandly.skills.goals import builtin_goals
-from strandly.tools.run_job import RUN_JOB_TOOL_NAME
+from strandly.tools.run_job import _JOB_FIELDS, _SPEC, RUN_JOB_TOOL_NAME
 from strandly.tools.schedule import SCHEDULE_TOOL_NAME
 from strandly.tools.subagent import load_roles
 from strandly_cli.profile import load_client_profile
@@ -210,12 +210,56 @@ def test_research_review_handles_a_study_no_maintainer_approved():
     assert "event `COMMENT`" in skill and "Never submit an `APPROVE` review" in skill
 
 
-def test_prereg_template_carries_a_strict_json_primary_job_spec():
-    text = (research.skills() / "research-intake/assets/templates/PREREG.md").read_text()
-    block = re.search(r"```job primary\n(.*?)\n```", text, re.DOTALL)
-    assert block
-    spec = json.loads(block.group(1))
-    assert {"entrypoint", "analysis", "instance_type", "instance_count", "max_runtime_minutes"} <= set(spec)
+TEMPLATES = research.skills() / "research-intake/assets/templates"
+
+
+def _strict(body: str) -> dict:
+    def no_duplicates(pairs: list) -> dict:
+        assert len({k for k, _ in pairs}) == len(pairs), "duplicate key"
+        return dict(pairs)
+
+    def no_constant(name: str) -> None:
+        raise AssertionError(name)
+
+    return json.loads(body, object_pairs_hook=no_duplicates, parse_constant=no_constant)
+
+
+def _blocks(name: str, kind: str) -> dict[str, dict]:
+    text = (TEMPLATES / name).read_text()
+    return {spec: _strict(body) for spec, body in re.findall(rf"^```{kind} ?(\S*)\n(.*?)^```", text, re.M | re.S)}
+
+
+def test_templates_carry_strict_json_blocks_with_the_fields_run_job_accepts():
+    names = {p.name for p in TEMPLATES.iterdir()}
+    assert names == {"AGENDA.md", "FINDINGS.md", "STUDY.md", "NOTEBOOK.md", "VALIDATION.md", "RESULTS.md"}
+    (budget,) = _blocks("STUDY.md", "budget").values()
+    assert set(budget) == {"instance_hours"}
+    assert isinstance(budget["instance_hours"], (int, float)) and budget["instance_hours"] > 0
+    for name, spec in (("NOTEBOOK.md", "t1"), ("VALIDATION.md", "validate")):
+        blocks = _blocks(name, "job")
+        assert list(blocks) == [spec] and _SPEC.fullmatch(spec)
+        assert _JOB_FIELDS <= set(blocks[spec]) <= _JOB_FIELDS | {"args"}, name
+    assert not _blocks("NOTEBOOK.md", "budget") and not _blocks("VALIDATION.md", "budget")
+    # An exploration analysis writes summary.json; a validation analysis writes verdicts.json.
+    assert "`summary.json`" in (TEMPLATES / "NOTEBOOK.md").read_text()
+    assert "`verdicts.json`" in (TEMPLATES / "VALIDATION.md").read_text()
+
+
+def test_the_templates_hold_the_study_records_contract():
+    study, notebook, validation, results, findings = (
+        " ".join((TEMPLATES / n).read_text().split())
+        for n in ("STUDY.md", "NOTEBOOK.md", "VALIDATION.md", "RESULTS.md", "FINDINGS.md")
+    )
+    assert "approves this study and the budget below" in study and "at most about a quarter" in study
+    assert "never change or delete a pushed line" in notebook and "## T1: <short title>" in notebook
+    for line in ("`Jobs:`", "`What we saw:`", "`What we learned:`", "`Next:`"):
+        assert line in notebook, line
+    assert "freezes this file, its job specs and the study code" in validation
+    assert "voids the validation run" in validation and "Untouched: seed = 101" in validation
+    assert "Validation: [VALIDATION.md](VALIDATION.md), approved by @<login> at <SHA> in #<PR>." in results
+    assert "## Deviations from the validation plan" in results and "Exploratory results" not in results
+    assert "| ID | Finding | Status | Effect | Interval | Evidence | Study |" in findings
+    assert "`learning` (from exploration tests)" in findings and "Nobody edits an old row" in findings
 
 
 def test_intake_skill_and_goals_agree_on_the_fallback_paths():
@@ -231,6 +275,22 @@ def test_intake_skill_and_goals_agree_on_the_fallback_paths():
     # A citation needs an opened source; a search result is discovery only.
     assert "successful `web_fetch` result" in skill and "successful `web_fetch` result" in goals
     assert "`web_fetch` or `web_search`" not in goals
+    # The probe sizes a budget in instance-hours; no power analysis is required.
+    flat, flat_goals = " ".join(skill.split()), " ".join(goals.split())
+    assert "No power analysis is required" in flat and "budget in instance-hours" in flat
+    assert "**First test.**" in skill and "**What would change the plan.**" in skill and "H0" not in skill
+    assert "first test takes at most about a quarter" in flat_goals and "STUDY.md commit" in flat_goals
+
+
+def test_triage_asks_whether_the_budget_can_teach_us_something():
+    skill = (research.skills() / "research-triage/SKILL.md").read_text()
+    goals = (research.skills() / "research-triage/GOALS.md").read_text()
+    assessor = (research.skills() / "research-triage/assets/roles/assessor.md").read_text()
+    assert "| Learning | Can the budget teach us something?" in assessor and "| Power |" not in assessor
+    assert "learning, cost, data licence" in " ".join(goals.split())
+    assert "whether the budget can teach us something" in " ".join(skill.split())
+    for text in (skill, goals):
+        assert "no STUDY.md" in text and "PREREG" not in text
 
 
 def test_docs_name_the_persona_and_the_profile_key_that_selects_it():
@@ -243,7 +303,17 @@ def test_persona_is_the_lab_colleague_not_strandly():
     text = research.persona()
     assert text.startswith("# ") and len(text.splitlines()) <= 40
     assert "Strandly" not in text and "Strands Agents" not in text
-    assert "exploratory" in text and "fabricate" in text
+    flat = " ".join(text.split())
+    for meaning in (
+        "**Exploration is the work.**", "Every test runs as a recorded cloud job",
+        "Report every variation, dead ends included", "**The PI approves the study and its budget.**",
+        "A claim leaves the lab only through validation",
+    ):
+        assert meaning in flat, meaning
+    for kept in ("**Candid", "**Calibrated.**", "**Never fabricate.**", "**Every number traces to a file.**",
+                 "**Public data only.**", "**Humble.**"):
+        assert kept in flat, kept
+    assert "Never re-seed" not in flat and "confirmatory" not in flat.lower()
 
 
 def test_the_example_lab_profile_is_the_example_profile_with_the_pack(monkeypatch):

@@ -1,9 +1,9 @@
 ---
 name: research-triage
 description: >
-  Go/no-go on a research question or proposal BEFORE anyone writes a preregistration: novelty
-  against prior work and FINDINGS.md, agenda fit, feasibility, statistical power, cost, data
-  licence, and what could embarrass the PI. TRIGGER on "should we study this", "triage this
+  Go/no-go on a research question or proposal BEFORE anyone opens a study: novelty against prior
+  work and FINDINGS.md, agenda fit, feasibility, whether the budget can teach us something, cost,
+  data licence, and what could embarrass the PI. TRIGGER on "should we study this", "triage this
   proposal", "go/no-go", or after research-intake posts a proposal. SKIP once the PI has approved
   the study, and for software tasks (triage). Verdict: accept / defer / redirect / reject /
   escalate.
@@ -19,14 +19,14 @@ the answer, for example when you wrote the proposal in this conversation. It is 
 a fan-out.
 
 Inputs: the issue and its proposal comment, the program's AGENDA.md and FINDINGS.md, and the
-sources the proposal cites. Open the cited sources yourself; a proposal's summary of a paper is a
+sources the proposal cites. Open the cited sources yourself. A proposal's summary of a paper is a
 claim to check, not evidence.
 
 The verdict gates what follows:
 
-- `accept` means "write the preregistration", not "run it". The PI's approval of the study PR at
-  its head commit is still the gate for confirmatory work.
-- `defer`, `redirect`, `reject` and `escalate` stop work: no PREREG.md, no study branch, no further
+- `accept` means "open the study PR", not "run it". The PI's approval of STUDY.md and its budget
+  is still the gate for every cloud job.
+- `defer`, `redirect`, `reject` and `escalate` stop work: no STUDY.md, no study branch, no further
   probe. Name the alternative every time: what unblocks a `defer`, the better question or design
   for a `redirect`, the reason for a `reject`, the decision only the PI can make for an `escalate`.
 - A data-licence fail is always `reject`.
@@ -37,6 +37,6 @@ unless asked. End with one `work-product` block (`skills/_shared/work-product-em
 
 ```work-product
 {"kind": "triage", "verdict": "redirect", "title": "Does retrieval depth help multi-hop QA?",
- "tldr": "Answered for HotpotQA in FINDINGS F3; redirect to the open-domain variant.",
+ "tldr": "Answered for HotpotQA in FINDINGS F3. Redirect to the open-domain variant.",
  "target_url": "https://github.com/example-org/lab-program/issues/12", "repo": "example-org/lab-program", "number": 12}
 ```
