@@ -104,7 +104,7 @@ def test_the_agent_may_create_only_tagged_jobs_of_this_deployment_and_pass_only_
     policy = _policy(template, "example-agent-preview-research-jobs-agent")
     assert policy["Roles"] == ["example-agent-preview-agent-runtime-exec"]
     s = _by_sid(policy["PolicyDocument"]["Statement"])
-    keys = ["ManagedBy", "repo", "pr", "sha", "study", "spec", "approver"]
+    keys = ["ManagedBy", "repo", "pr", "sha", "study", "spec", "phase", "approver", "approval"]
     assert s["CreateResearchJobs"]["Condition"] == {
         "StringEquals": {"aws:RequestTag/ManagedBy": "example-agent-preview"},
         "ForAllValues:StringEquals": {"aws:TagKeys": keys},

@@ -54,13 +54,15 @@ TRANSCRIBE_LANGUAGES = "STRANDLY_TRANSCRIBE_LANGUAGES"
 # The deployment's ManagedBy tag value (``{name}-{env}``), set from the profile's deployment.
 MANAGED_BY_VALUE = "STRANDLY_TEST_MANAGED_BY_VALUE"
 # Research jobs (tools/run_job.py): the SageMaker job role, evidence bucket and training image turn
-# the tool on; the instance allow-list and caps have safe defaults. See docs/research-jobs.md.
+# the tool on; the instance allow-list and caps have safe defaults. The study cap bounds the budget
+# a STUDY.md may give, in instance-hours. See docs/research-jobs.md.
 JOB_ROLE_ARN = "STRANDLY_JOB_ROLE_ARN"
 JOB_BUCKET = "STRANDLY_JOB_BUCKET"
 JOB_IMAGE = "STRANDLY_JOB_IMAGE"
 JOB_INSTANCE_TYPES = "STRANDLY_JOB_INSTANCE_TYPES"
 JOB_MAX_RUNTIME_HOURS = "STRANDLY_JOB_MAX_RUNTIME_HOURS"
 JOB_MAX_INSTANCES = "STRANDLY_JOB_MAX_INSTANCES"
+JOB_MAX_STUDY_HOURS = "STRANDLY_JOB_MAX_STUDY_HOURS"
 # The check runner's job-name prefix (Scheduler stack, with research jobs on): ``job_status`` reads
 # only training jobs whose names start with it. Unset ⇒ checks have no ``job_status``.
 JOB_PREFIX = "STRANDLY_JOB_PREFIX"
