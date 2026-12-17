@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -76,10 +77,22 @@ def test_lab_meeting_posts_where_the_job_sends_it_and_is_read_only_otherwise():
         assert "`notify_team`" in text and "`Lab meeting`" in text
 
 
-def test_lab_meeting_stages_are_the_ones_the_docs_name():
-    stages = re.findall(r"^   \| `([a-z, ]+)` \|", _text("lab-meeting"), re.MULTILINE)
-    assert {"awaiting approval", "jobs running", "results under review", "ready to merge"} <= set(stages)
-    assert all(f"`{stage}`" in DOCS for stage in stages)
+STAGES = [
+    "changes requested", "ready to merge", "results under review", "validation running", "validation approved, jobs not started",
+    "validation awaiting approval", "exploring", "awaiting approval",
+]
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_lab_meeting_stages_are_the_ones_the_goals_and_docs_name():
+    assert re.findall(r"^   \| `([a-z, ]+)` \|", _text("lab-meeting"), re.MULTILINE) == STAGES
+    meeting = DOCS.split("## Weekly lab meeting")[1]
+    assert re.findall(r"^\| `([a-z, ]+)` \|", meeting, re.MULTILINE) == STAGES  # the same order in the docs
+    goals = _flat(_text("lab-meeting", "GOALS.md"))
+    assert all(f"`{stage}`" in goals for stage in STAGES)
 
 
 def test_lab_meeting_reads_the_markers_study_and_writeup_write():
@@ -107,90 +120,176 @@ def test_baseline_refresh_pushes_one_branch_and_hands_it_to_study_without_a_pr_o
     assert "At most one study was refreshed" in goals and "ask which one, and stop" in skill
     assert "capacity" not in (skill + goals).lower()
     assert "Refresh of #<N> (<original slug>)" in DOCS and "opens no PR" in DOCS
+    # The search covers every file that can pin a version, and the study PR is the merged one.
+    for glob in ("studies/*/STUDY.md", "studies/*/NOTEBOOK.md", "studies/*/VALIDATION.md",
+                 "studies/*/requirements.txt", "studies/*/*.py"):
+        assert glob in skill, glob
+    assert "is:pr is:merged head:study/<slug>" in skill and "PREREG" not in skill + goals
+
+
+def test_the_refresh_copy_changes_only_the_pins_and_cuts_the_notebook(tmp_path):
+    skill = _text("baseline-refresh")
+    (cut,) = re.findall(r"`(sed -i '/\^## /,\$d' studies/<refresh slug>/NOTEBOOK\.md)`", skill)
+    old, new = tmp_path / "studies" / "demo", tmp_path / "studies" / "demo-refresh-3-0-0"
+    old.mkdir(parents=True)
+    (old / "STUDY.md").write_text("# Study: demo\n\nQuestion: #1.\n")
+    (old / "NOTEBOOK.md").write_text("# Notebook: demo\n\nAdd lines only.\n\n## T1: first\n\n```job t1\n{}\n```\n")
+    (old / "RESULTS.md").write_text("results\n")
+    (old / "requirements.txt").write_text("datasets==2.0.0\n")
+    subprocess.run(["cp", "-r", str(old), str(new)], check=True)
+    (new / "RESULTS.md").unlink()
+    subprocess.run(["sh", "-c", cut.replace("studies/<refresh slug>", str(new.relative_to(tmp_path)))], cwd=tmp_path, check=True)
+    (new / "requirements.txt").write_text("datasets==3.0.0\n")
+    (new / "STUDY.md").write_text("Refresh of #7 (demo)\n" + (old / "STUDY.md").read_text())
+    assert (new / "NOTEBOOK.md").read_text() == "# Notebook: demo\n\nAdd lines only.\n\n"  # no test, no job block
+    diff = subprocess.run(["diff", "-r", str(old), str(new)], capture_output=True, text=True).stdout
+    changed = [line for line in diff.splitlines() if line[:2] in ("< ", "> ")]
+    assert "> Refresh of #7 (demo)" in changed and "> datasets==3.0.0" in changed and "< datasets==2.0.0" in changed
+    assert "< ## T1: first" in changed and f"Only in {old}: RESULTS.md" in diff
 
 
 # ---- lab-meeting: stages trust only maintainers and the agent's own login (WAVE2-FIX2 J) ---------
 
 
 def test_the_stage_rules_state_each_condition_of_the_contract():
-    skill = " ".join(_text("lab-meeting").split())
+    skill = _flat(_text("lab-meeting"))
     for token in (
-        "`admin` or `maintain`", "your own latest comment that starts with **Confirmatory jobs**",
-        "when a maintainer's `APPROVED` review is at that SHA", "A comment by any other author",
-        "| `jobs running` | The PR has a jobs SHA", "| `approved, jobs not started` | A maintainer's `APPROVED` review is at the head SHA |",
-        "Your latest review whose commit is the head SHA", "`approve`", "`changes-requested`",
-        "any other author never counts", "S equals the jobs SHA", "git merge-base --is-ancestor",
-        "lists only `studies/<slug>/RESULTS.md` and `FINDINGS.md`", "never moves the freeze",
-        "`isResolved: false`", "No maintainer's latest review",
+        "`admin` or `maintain`", "Only maintainers and your own login move a stage",
+        "your own latest comment that starts with **Validation jobs**",
+        "when a maintainer's review at that SHA still has the state `APPROVED`", "A comment by any other author",
+        "A maintainer's **current decision** is their latest review whose state is `APPROVED`, `CHANGES_REQUESTED` or `DISMISSED`",
+        "A dismissal or a newer review replaces an older approval", "A `COMMENTED` review changes no decision",
+        "A **current approval** is a current decision that is `APPROVED`",
+        "| `validation running` | The PR has a validation SHA",
+        "| `validation approved, jobs not started` | VALIDATION.md is in the PR and a current approval is at the head SHA |",
+        "| `validation awaiting approval` | VALIDATION.md is in the PR |",
+        "| `exploring` | A current approval exists, at any commit |",
+        "Your latest review whose commit is the head SHA", "`Verdict: approve`", "`Verdict: changes-requested`",
+        "any other author never counts", "S equals the validation SHA", "checks that S is an ancestor of the head",
+        "- A current approval exists.", "research-review's freeze command",
+        "`git diff --no-renames --name-status <S> <head>` shows only `A` or `M` for `studies/<slug>/RESULTS.md`, `studies/<slug>/NOTEBOOK.md` and `FINDINGS.md`",
+        "`git diff --numstat` shows 0 deleted lines in NOTEBOOK.md and FINDINGS.md", "`git diff --summary` shows no `mode change`",
+        "`Freeze: none (exploration only)`: VALIDATION.md is not in the PR.",
+        "`Freeze: void at <S>` or `Freeze: not approved` never counts",
+        "| `changes requested` | A maintainer's current decision is `CHANGES_REQUESTED` |",
+        "no new job starts until that maintainer approves again or the review is dismissed, and name the maintainer",
+        "never moves the freeze", "`isResolved: false`",
+        "the first line and the `Budget:` line of your own latest comment that starts with `**T<n>**`",
+        "has a line that starts with `Question: #<issue>.`",
     ):
         assert token in skill, token
+    assert "Confirmatory" not in skill and "PREREG" not in skill and "run_job" not in skill
+    blocked = "no new job starts until that maintainer approves again or the review is dismissed"
+    assert blocked in _flat(DOCS).lower() and blocked in _flat(_text("lab-meeting", "GOALS.md"))
+    decisions = skill.split("6. **Decisions for the PI.**")[1].split("Every item links")[0]
+    for token in ("Approve again, or dismiss the review, for each `changes requested` study",
+                  "`awaiting approval` study (STUDY.md and its budget)", "`validation awaiting approval`",
+                  "`ready to merge`", "`⚠ changed`", "`⚠ UNSUPPORTED`", "Go or no-go"):
+        assert token in decisions, token
 
 
-ME, PI, BOB = "example-lab", "example-pi", "example-collaborator"
-MAINTAINERS = {PI}
-RESULTS_ONLY = ["studies/s/RESULTS.md", "FINDINGS.md"]
+ME, PI, CAROL, BOB = "example-lab", "example-pi", "example-co-pi", "example-collaborator"
+MAINTAINERS = {PI, CAROL}
+AFTER_FREEZE = {"studies/s/RESULTS.md", "studies/s/NOTEBOOK.md", "FINDINGS.md"}
 
 
-def _approved_by_maintainer(pr: dict, sha: str) -> bool:
-    return any(r["author"] in MAINTAINERS and r["state"] == "APPROVED" and r["commit"] == sha for r in pr["reviews"])
+def _current_decisions(pr: dict) -> dict[str, dict]:
+    """Each maintainer's latest APPROVED, CHANGES_REQUESTED or DISMISSED review, as run_job counts it."""
+    latest: dict[str, dict] = {}
+    for r in pr["reviews"]:  # GitHub lists reviews oldest first
+        if r["author"] in MAINTAINERS and r["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            latest[r["author"]] = r
+    return latest
 
 
-def _jobs_sha(pr: dict) -> str | None:
-    """Step 3's jobs SHA: the agent's own latest Confirmatory jobs comment, at a maintainer-approved SHA."""
-    own = [c for c in pr["comments"] if c["author"] == ME and c["body"].startswith("**Confirmatory jobs**")]
+def _current_approval(pr: dict, sha: str | None = None) -> bool:
+    """A current approval at ``sha``, or at any commit when ``sha`` is None."""
+    return any(r["state"] == "APPROVED" and sha in (None, r["commit"]) for r in _current_decisions(pr).values())
+
+
+def _validation_sha(pr: dict) -> str | None:
+    """Step 3's validation SHA: the agent's own latest Validation jobs comment, at a SHA a maintainer review still approves."""
+    own = [c for c in pr["comments"] if c["author"] == ME and c["body"].startswith("**Validation jobs**")]
     sha = own[-1]["body"].split()[-1] if own else None
-    return sha if sha and _approved_by_maintainer(pr, sha) else None
+    approved = any(r["author"] in MAINTAINERS and r["state"] == "APPROVED" and r["commit"] == sha for r in pr["reviews"])
+    return sha if sha and approved else None
+
+
+def _freeze_holds(pr: dict, s: str) -> bool:
+    """research-review's freeze command: an ancestor, only A or M on the three paths, no lost line, no mode change."""
+    changes = [line.split(" ", 1) for line in pr["changed_since"][s]]
+    return (
+        s in pr["ancestors"] and all(status in ("A", "M") and path in AFTER_FREEZE for status, path in changes)
+        and s not in pr["lost_lines"] and s not in pr["mode_changed"]
+    )
+
+
+def _validation(pr: dict) -> bool:
+    return "studies/s/VALIDATION.md" in pr["files"]
 
 
 def _ready(pr: dict) -> bool:
-    """The Ready to merge conditions in lab-meeting/SKILL.md, with rule G for the freeze."""
+    """The Ready to merge conditions in lab-meeting/SKILL.md, for both freeze lines."""
     own = [r for r in pr["reviews"] if r["author"] == ME and r["commit"] == pr["head"]]
-    m = re.search(r"Freeze: approved at ([0-9a-f]+)", own[-1]["body"]) if own else None
-    if not m or not re.search(r"^Verdict: approve\b", own[-1]["body"], re.MULTILINE):
+    body = own[-1]["body"] if own else ""
+    if not re.search(r"^Verdict: approve$", body, re.MULTILINE):
         return False
-    latest = {}
-    for r in pr["reviews"]:
-        if r["author"] in MAINTAINERS and r["state"] in ("APPROVED", "CHANGES_REQUESTED"):
-            latest[r["author"]] = r["state"]
-    freeze = m.group(1)
-    return (
-        freeze == _jobs_sha(pr) and freeze in pr["ancestors"] and set(pr["changed_since"][freeze]) <= set(RESULTS_ONLY)
-        and not pr["unresolved"] and "CHANGES_REQUESTED" not in latest.values()
-    )
+    approved = re.search(r"^Freeze: approved at ([0-9a-f]+)$", body, re.MULTILINE)
+    if approved:
+        s = approved.group(1)
+        frozen = s == _validation_sha(pr) and _freeze_holds(pr, s)
+    else:  # a void or not-approved freeze line never counts
+        frozen = bool(re.search(r"^Freeze: none \(exploration only\)$", body, re.MULTILINE)) and not _validation(pr)
+    return frozen and _current_approval(pr) and not pr["unresolved"]
+
+
+def _changes_requested(pr: dict) -> bool:
+    return any(r["state"] == "CHANGES_REQUESTED" for r in _current_decisions(pr).values())
 
 
 def _stage(pr: dict) -> str:
     when = {
+        "changes requested": _changes_requested,
         "ready to merge": _ready,
         "results under review": lambda p: "studies/s/RESULTS.md" in p["files"],
-        "jobs running": lambda p: _jobs_sha(p) is not None,
-        "approved, jobs not started": lambda p: _approved_by_maintainer(p, p["head"]),
+        "validation running": lambda p: _validation_sha(p) is not None,
+        "validation approved, jobs not started": lambda p: _validation(p) and _current_approval(p, p["head"]),
+        "validation awaiting approval": _validation,
+        "exploring": _current_approval,
         "awaiting approval": lambda p: True,
     }
-    stages = re.findall(r"^   \| `([a-z, ]+)` \|", _text("lab-meeting"), re.MULTILINE)
-    assert stages == list(when)  # the first matching row wins, in this order
-    return next(name for name in stages if when[name](pr))
+    assert list(when) == STAGES  # the first matching row wins, in the skill's order
+    return next(name for name in STAGES if when[name](pr))
 
 
 def _review(author: str, state: str, commit: str, body: str = "") -> dict:
     return {"author": author, "state": state, "commit": commit, "body": body}
 
 
-JOBS = {"author": ME, "body": "**Confirmatory jobs** at aaa"}
+# A validated study: the PI approved VALIDATION.md at aaa, the jobs ran there, the results came at bbb.
+JOBS = {"author": ME, "body": "**Validation jobs** at aaa"}
 PI_AT_AAA = _review(PI, "APPROVED", "aaa")
 OWN = _review(ME, "COMMENTED", "bbb", "Verdict: approve\nFreeze: approved at aaa")
+VALIDATED = ["studies/s/STUDY.md", "studies/s/NOTEBOOK.md", "studies/s/VALIDATION.md", *sorted(AFTER_FREEZE)]
 
 
 def _pr(**change) -> dict:
     pr = {
-        "head": "bbb", "ancestors": {"aaa", "bbb"}, "files": RESULTS_ONLY, "unresolved": False, "comments": [JOBS],
-        "changed_since": {"aaa": RESULTS_ONLY, "bbb": []}, "reviews": [PI_AT_AAA, OWN],
+        "head": "bbb", "ancestors": {"aaa", "bbb"}, "files": VALIDATED, "unresolved": False, "comments": [JOBS],
+        "changed_since": {"aaa": [f"M {p}" for p in sorted(AFTER_FREEZE)], "bbb": []}, "lost_lines": set(),
+        "mode_changed": set(), "reviews": [PI_AT_AAA, OWN],
     }
     pr.update(change)
     return pr
 
 
-PREREG_ONLY = {"files": ["studies/s/PREREG.md"], "head": "aaa", "ancestors": {"aaa"}}
+# An exploration-only study: the PI approved the study at s0, the agent ran tests up to the head bbb.
+EXPLORED = ["studies/s/STUDY.md", "studies/s/NOTEBOOK.md", "studies/s/run.py", "FINDINGS.md"]
+PI_AT_S0 = _review(PI, "APPROVED", "s0")
+OWN_EXPLORE = _review(ME, "COMMENTED", "bbb", "Verdict: approve\nFreeze: none (exploration only)")
+EXPLORE = {"files": EXPLORED, "comments": [{"author": ME, "body": "**T2**: x"}], "reviews": [PI_AT_S0, OWN_EXPLORE]}
+PLAN = {"files": ["studies/s/STUDY.md", "studies/s/NOTEBOOK.md"], "head": "aaa", "ancestors": {"aaa"}, "comments": []}
+VALIDATION_PLAN = {"files": VALIDATED[:3], "comments": []}
 
 
 @pytest.mark.parametrize(
@@ -206,20 +305,61 @@ PREREG_ONLY = {"files": ["studies/s/PREREG.md"], "head": "aaa", "ancestors": {"a
         # Another collaborator's COMMENT review with the same text never counts.
         ({"reviews": [PI_AT_AAA, {**OWN, "author": BOB}]}, "results under review"),
         ({"head": "ccc", "ancestors": {"aaa", "bbb", "ccc"}}, "results under review"),  # review of an older head
-        # The Freeze line names a commit other than the jobs SHA.
+        # The Freeze line names a commit other than the validation SHA.
         ({"reviews": [PI_AT_AAA, _review(PI, "APPROVED", "bbb"), {**OWN, "body": "Verdict: approve\nFreeze: approved at bbb"}]}, "results under review"),
-        ({"comments": [{**JOBS, "author": BOB}]}, "results under review"),  # a foreign jobs comment
-        ({"changed_since": {"aaa": [*RESULTS_ONLY, "studies/s/analyze.py"]}}, "results under review"),
+        # A validated study cannot claim the exploration form.
+        ({"reviews": [PI_AT_AAA, {**OWN, "body": "Verdict: approve\nFreeze: none (exploration only)"}]}, "results under review"),
+        ({"comments": [{**JOBS, "author": BOB}]}, "results under review"),  # a foreign Validation jobs comment
+        ({"changed_since": {"aaa": ["M studies/s/RESULTS.md", "M studies/s/analyze.py"]}}, "results under review"),
         ({"unresolved": True}, "results under review"),
-        # A maintainer's latest decision requests changes; a later comment-only review does not clear it.
-        ({"reviews": [PI_AT_AAA, OWN, _review(PI, "CHANGES_REQUESTED", "bbb"), _review(PI, "COMMENTED", "bbb")]}, "results under review"),
-        ({**PREREG_ONLY, "reviews": [PI_AT_AAA]}, "jobs running"),
-        # A foreign Confirmatory jobs comment, or the agent's own at a SHA no maintainer approved.
-        ({**PREREG_ONLY, "reviews": [], "comments": [{**JOBS, "author": BOB}]}, "awaiting approval"),
-        ({**PREREG_ONLY, "reviews": [_review(BOB, "APPROVED", "aaa")]}, "awaiting approval"),
-        ({**PREREG_ONLY, "reviews": [PI_AT_AAA], "comments": []}, "approved, jobs not started"),
-        ({**PREREG_ONLY, "reviews": [_review(BOB, "APPROVED", "aaa")], "comments": []}, "awaiting approval"),  # a foreign approval
-        ({**PREREG_ONLY, "reviews": [], "comments": []}, "awaiting approval"),
+        # A void freeze never counts: the agent's own review says so, or the freeze command finds a forbidden change.
+        ({"reviews": [PI_AT_AAA, {**OWN, "body": "Verdict: approve\nFreeze: void at aaa"}]}, "results under review"),
+        ({"lost_lines": {"aaa"}}, "results under review"),  # a NOTEBOOK.md or FINDINGS.md line went away
+        ({"mode_changed": {"aaa"}}, "results under review"),
+        ({"changed_since": {"aaa": ["M studies/s/RESULTS.md", "D studies/s/VALIDATION.md"]}}, "results under review"),
+        ({"changed_since": {"aaa": ["M studies/s/RESULTS.md", "D FINDINGS.md"]}}, "results under review"),
+        ({"changed_since": {"aaa": ["A studies/s/RESULTS.md", "D studies/s/NOTEBOOK.md"]}}, "results under review"),
+        # A maintainer's latest decision requests changes. A later comment-only review does not clear it.
+        ({"reviews": [PI_AT_AAA, OWN, _review(PI, "CHANGES_REQUESTED", "bbb"), _review(PI, "COMMENTED", "bbb")]}, "changes requested"),
+        # Approving again clears it.
+        ({"reviews": [PI_AT_AAA, _review(PI, "CHANGES_REQUESTED", "bbb"), _review(PI, "APPROVED", "bbb"), OWN]}, "ready to merge"),
+        # A dismissal (GitHub sets the dismissed review's state to DISMISSED) clears the change request, but it
+        # is the PI's latest decision too, so no current approval is left and the study cannot be ready to merge.
+        ({"reviews": [PI_AT_AAA, _review(PI, "DISMISSED", "bbb"), OWN]}, "results under review"),
+        ({"reviews": [PI_AT_AAA, _review(PI, "DISMISSED", "bbb"), _review(CAROL, "APPROVED", "bbb"), OWN]}, "ready to merge"),
+        # Exploration only: no VALIDATION.md, the PI approved the study at some commit.
+        (EXPLORE, "ready to merge"),
+        ({**EXPLORE, "reviews": [_review(BOB, "APPROVED", "s0"), OWN_EXPLORE]}, "awaiting approval"),  # a foreign approval
+        ({**EXPLORE, "reviews": [PI_AT_S0, {**OWN_EXPLORE, "author": BOB}]}, "exploring"),
+        ({**EXPLORE, "reviews": [PI_AT_S0, {**OWN_EXPLORE, "commit": "s0"}]}, "exploring"),  # review of an older head
+        ({**EXPLORE, "reviews": [PI_AT_S0, {**OWN_EXPLORE, "body": "Verdict: approve\nFreeze: approved at s0"}]}, "exploring"),
+        # The PI approved the study, then requested changes: no new job starts.
+        ({**EXPLORE, "reviews": [PI_AT_S0, OWN_EXPLORE, _review(PI, "CHANGES_REQUESTED", "bbb")]}, "changes requested"),
+        ({**PLAN, "reviews": [_review(PI, "CHANGES_REQUESTED", "aaa")]}, "changes requested"),
+        ({**PLAN, "reviews": [_review(BOB, "CHANGES_REQUESTED", "aaa")]}, "awaiting approval"),  # not a maintainer
+        ({**EXPLORE, "unresolved": True}, "exploring"),
+        # APPROVED then DISMISSED: the dismissal replaces the approval, as in run_job.
+        ({**PLAN, "reviews": [_review(PI, "DISMISSED", "s0")]}, "awaiting approval"),  # the approval itself dismissed
+        ({**PLAN, "reviews": [PI_AT_S0, _review(PI, "DISMISSED", "s1")]}, "awaiting approval"),
+        ({**PLAN, "reviews": [PI_AT_S0, _review(PI, "DISMISSED", "s1"), _review(PI, "COMMENTED", "s1")]}, "awaiting approval"),
+        ({**PLAN, "reviews": [PI_AT_S0, _review(PI, "DISMISSED", "s1"), _review(PI, "APPROVED", "s2")]}, "exploring"),
+        ({**PLAN, "reviews": [PI_AT_S0, _review(PI, "DISMISSED", "s1"), _review(CAROL, "APPROVED", "s1")]}, "exploring"),
+        ({**EXPLORE, "reviews": [PI_AT_S0, _review(PI, "DISMISSED", "s1"), OWN_EXPLORE]}, "awaiting approval"),
+        # Validation stages.
+        ({**VALIDATION_PLAN, "head": "aaa", "comments": [JOBS], "reviews": [PI_AT_AAA]}, "validation running"),
+        ({**VALIDATION_PLAN, "head": "aaa", "comments": [{**JOBS, "author": BOB}], "reviews": [PI_AT_AAA]}, "validation approved, jobs not started"),
+        ({**VALIDATION_PLAN, "head": "aaa", "reviews": [PI_AT_AAA]}, "validation approved, jobs not started"),
+        ({**VALIDATION_PLAN, "head": "aaa", "reviews": [_review(BOB, "APPROVED", "aaa")]}, "validation awaiting approval"),
+        # A head approval followed by a dismissal, or by a newer review at another commit, is not current at the head.
+        ({**VALIDATION_PLAN, "head": "aaa", "reviews": [PI_AT_AAA, _review(PI, "DISMISSED", "aaa")]}, "validation awaiting approval"),
+        ({**VALIDATION_PLAN, "head": "aaa", "reviews": [PI_AT_AAA, PI_AT_S0]}, "validation awaiting approval"),
+        # The PI approved the study at s0, not the head that holds VALIDATION.md.
+        ({**VALIDATION_PLAN, "head": "aaa", "reviews": [PI_AT_S0]}, "validation awaiting approval"),
+        ({**VALIDATION_PLAN, "head": "aaa", "comments": [JOBS], "reviews": [PI_AT_S0]}, "validation awaiting approval"),
+        ({**PLAN, "reviews": [PI_AT_S0]}, "exploring"),
+        ({**PLAN, "reviews": [_review(BOB, "APPROVED", "aaa")]}, "awaiting approval"),
+        ({**PLAN, "reviews": [_review(ME, "APPROVED", "aaa")]}, "awaiting approval"),  # the agent never approves
+        ({**PLAN, "reviews": []}, "awaiting approval"),
     ],
 )
 def test_only_maintainers_and_the_agents_own_login_move_a_study_stage(change, stage):
@@ -275,3 +415,18 @@ def test_refresh_and_writeup_never_rewrite_a_finding():
     assert "Nobody edits an old row" in refresh and "changed no FINDINGS.md row" in _text("baseline-refresh", "GOALS.md")
     assert "`study`" in refresh and "never merge" in refresh and "Never merge" in writeup
     assert "`research-review/claims`" in writeup and "No new analysis" in writeup
+
+
+def test_a_writeup_states_each_status_and_never_writes_a_learning_as_validated():
+    skill, goals = _flat(_text("writeup")), _flat(_text("writeup", "GOALS.md"))
+    for status, verb in (("learning", "the lab's tests showed"), ("supported", "supports"),
+                         ("not supported", "did not support"), ("inconclusive", "could not tell")):
+        assert f'`{status}` → "{verb}"' in skill, status
+    assert "Never write a `learning` as validated" in skill and "a `learning` stated as validated is one" in skill
+    assert "never as validated" in goals and "flagged each `learning` stated as validated" in goals
+    assert "It flags a `learning` stated as validated" in skill
+    claims = _flat(_text("research-review", "assets/roles/claims.md"))
+    assert "A `learning` row reads as what the lab's tests showed" in claims and "never as validated" in claims
+    assert "never as validated" in _flat(DOCS)
+    assert "say which are learnings and which are validated" in _flat(_text("lab-brief"))
+    assert "say which rows are learnings and which are validated" in _flat(_text("lab-brief", "GOALS.md"))
