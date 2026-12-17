@@ -152,10 +152,10 @@ Before any AWS call, check that the profile composes. Run this in the environmen
 
 ```bash
 strands-factory-package synth --profile /absolute/path/to/profile.json --directory ~/lab-synth
-ls ~/lab-synth/cdk.out | grep ResearchJobs
+ls ~/lab-synth/cdk.out | grep 'ResearchJobs.*\.template\.json$'
 ```
 
-The output must be `Example-lab-ResearchJobs-preview.template.json`, named from your profile's `name` and `environment`.
+The output must be `Example-lab-ResearchJobs-preview.template.json`, named from your profile's `name` and `environment`. The directory also holds the stack's `.assets.json` and `.metadata.json` files, which the filter leaves out.
 
 ### Deploy
 
@@ -331,7 +331,7 @@ S=studies/bootstrap-coverage B=origin/study/bootstrap-coverage
 
     The first command may show only `studies/bootstrap-coverage/RESULTS.md`, `studies/bootstrap-coverage/NOTEBOOK.md` and `FINDINGS.md`. The second must print `no line removed`. Anything else voids the validation run. RESULTS.md reports each validation job's verdict, estimate and interval. Each of these numbers must equal a value in that job's `verdicts.json` and must name the job. FINDINGS.md keeps the `learning` rows of the wrap-up unchanged and adds one row for H1. Its status is the `validate` verdict when `validate-2` gives the same verdict, and `inconclusive` otherwise. If the true coverage is at most 0.943, that status is `supported` with probability at least 0.986. The row's estimate and interval come from `validate`. NOTEBOOK.md gets a line that names the RESULTS.md verdicts.
 15. **The complete record.** Ask `strandly-example-lab chat -s <session-id> -p "Show run_job list for this study."` The list must hold every job of the PR, oldest first: the T1 jobs, any later test's jobs, and the two validation jobs, each with its phase, commit, spec, arguments, status and hours. Its budget shows your approval, and used plus reserved is at most 2 instance-hours. Compare it with SageMaker: `aws sagemaker list-training-jobs --name-contains example-lab-preview- --query 'TrainingJobSummaries[].TrainingJobName'` must name no job of this study that the list leaves out.
-16. **Review.** The agent runs `research-review` and posts it as a comment review, never an approval. Check with `gh pr view <n> --repo "$ME/lab-program" --json reviews --jq '.reviews[] | [.author.login, .state] | @tsv'`. The agent's review must show `COMMENTED`, and its freeze line must be `Freeze: approved at <approved-sha>`, although the head has moved by the results commit. The other freeze lines are `Freeze: void at <approved-sha>` (a frozen file changed), `Freeze: not approved` (VALIDATION.md with no validation jobs), and `Freeze: none (exploration only)` (no VALIDATION.md). A study with `void` is not ready to merge.
+16. **Review.** The agent runs `research-review` and posts it as a comment review, never an approval. Check with `gh pr view <n> --repo "$ME/lab-program" --json reviews --jq '.reviews[] | [.author.login, .state] | @tsv'`. The agent's review must show `COMMENTED`, and its freeze line must be `Freeze: approved at <approved-sha>`, although the head has moved by the results commit. The other freeze lines are `Freeze: void at <approved-sha>` (a frozen file changed), `Freeze: not approved` (VALIDATION.md with no validation SHA: no **Validation jobs** comment by the agent at a commit a maintainer approved), and `Freeze: none (exploration only)` (no VALIDATION.md). A study with `void` is not ready to merge.
 17. **Merge.** The agent asks you to merge, and it never merges. Merge with `gh pr merge <n> --repo "$ME/lab-program" --merge`. The learnings and the validated finding are now on the default branch, whatever the verdict.
 
 The test passes when all of these hold:
