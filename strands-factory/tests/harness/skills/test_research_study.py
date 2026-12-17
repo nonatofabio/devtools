@@ -274,38 +274,12 @@ def _git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(repo), *identity, *args], capture_output=True, text=True, check=True).stdout
 
 
-def test_the_freeze_is_the_commit_the_jobs_ran_at(tmp_path):
-    (command,) = [b for b in _bash(REVIEW) if "merge-base" in b]
-    study = tmp_path / "studies" / "demo"
-    study.mkdir(parents=True)
-    _git(tmp_path, "init", "-q")
-
-    def commit(files: dict[Path, str]) -> str:
-        for path, text in files.items():
-            path.write_text(text)
-        _git(tmp_path, "add", "-A")
-        _git(tmp_path, "commit", "-qm", "change")
-        return _git(tmp_path, "rev-parse", "HEAD").strip()
-
-    def freeze(jobs_sha: str, *approved: str) -> str:
-        script = (
-            command.replace("<the comment's SHA, or empty>", jobs_sha)
-            .replace("<every SHA a maintainer approved>", " ".join(approved))
-            .replace("studies/<slug>", "studies/demo")
-        )
-        return subprocess.run(["sh", "-c", script], cwd=tmp_path, capture_output=True, text=True).stdout.strip()
-
-    s = commit({study / "PREREG.md": "plan\n", study / "run.py": "print(1)\n"})
-    assert freeze("", s) == s  # before the jobs comment: an approval at the head
-    assert freeze("") == ""  # no approval at the head: a proposed plan
-    r = commit({study / "RESULTS.md": "results\n", tmp_path / "FINDINGS.md": "rows\n"})
-    # S approved, jobs at S, results commit R, then R approved: the freeze stays S.
-    assert freeze(s, r, s) == s
-    assert freeze(s, r) == ""  # the jobs commit itself must have a maintainer approval
-    assert freeze("f" * 40, "f" * 40) == ""  # a commit outside the PR is no freeze
-    changed = commit({study / "run.py": "print(2)\n"})
-    assert freeze(s, changed, s) == ""  # a code change after the jobs leaves no freeze
-    assert "latest **Confirmatory jobs** comment by your own GitHub login" in _flat(REVIEW)
+def test_the_review_freeze_is_the_commit_the_validation_jobs_ran_at():
+    # test_research_contract.py runs research-review's freeze command in a real git repository.
+    assert "first line is `**Validation jobs** at <full approved SHA>`" in _flat(SKILL)
+    assert "the SHA on the first line of the latest **Validation jobs** comment by your own GitHub login" in _flat(REVIEW)
+    for line in ("Freeze: approved at", "Freeze: none (exploration only)"):
+        assert line in _flat(SKILL) and line in _flat(REVIEW)
 
 
 def _routes() -> dict[str, str]:

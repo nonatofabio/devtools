@@ -83,8 +83,19 @@ def test_skill_allowed_tools_exist(skill_dir):
     skill = Skill.from_file(skill_dir)
     assert skill.allowed_tools
     assert not set(skill.allowed_tools) - HARNESS_TOOLS - {RUN_JOB_TOOL_NAME}
-    # Only the study skill starts confirmatory jobs.
-    assert (RUN_JOB_TOOL_NAME in (skill_dir / "SKILL.md").read_text()) == (skill_dir.name == "study")
+
+
+def test_only_study_starts_or_stops_a_job(skill_dir):
+    text = (skill_dir / "SKILL.md").read_text()
+    tools = set(Skill.from_file(skill_dir).allowed_tools or ())
+    if skill_dir.name == "study":
+        assert RUN_JOB_TOOL_NAME in tools and "`run_job start`" in text
+        return
+    # research-review reads the record with the read-only list action; no other skill uses run_job.
+    assert (RUN_JOB_TOOL_NAME in tools) == (skill_dir.name == "research-review")
+    calls = re.findall(r"run_job\(action=\"([a-z]+)\"", text)
+    assert calls == (["list"] if skill_dir.name == "research-review" else []), calls
+    assert not re.search(r"run_job[` ]+(start|stop)\b|action=\"(start|stop)\"", text)
 
 
 def test_skill_ships_goals_the_critic_sees_whole(skill_dir):
@@ -137,7 +148,7 @@ COMPLETED = {"meets", "direction", "misses"}
 # A claim with no number, or no spread and no stated tolerance, is not usable and runs nothing.
 VERDICT_RULES = {
     "Insufficient information": lambda ok, a, b: not ok or (not {a, b} & COMPLETED and "over-cap" not in {a, b}),
-    "Needs a preregistered study": lambda ok, a, b: ok and not {a, b} & COMPLETED and "over-cap" in {a, b},
+    "Needs a study": lambda ok, a, b: ok and not {a, b} & COMPLETED and "over-cap" in {a, b},
     "Replicated": lambda ok, a, b: ok and "meets" in {a, b},
     "Partially replicated": lambda ok, a, b: ok and "meets" not in {a, b} and "direction" in {a, b},
     "Not replicated": lambda ok, a, b: ok and {a, b} & COMPLETED == {"misses"},
@@ -169,7 +180,7 @@ def test_every_replicate_outcome_gets_exactly_one_verdict():
         return next(name for name, rule in VERDICT_RULES.items() if rule(*outcome))
 
     # No path fits the cap: no run. No artifact: Path B decides alone.
-    assert verdict(True, "not-provided", "over-cap") == verdict(True, "over-cap", "over-cap") == "Needs a preregistered study"
+    assert verdict(True, "not-provided", "over-cap") == verdict(True, "over-cap", "over-cap") == "Needs a study"
     assert verdict(True, "not-provided", "misses") == "Not replicated"
     assert verdict(True, "not-provided", "meets") == "Replicated"
     assert verdict(True, "direction", "misses") == "Partially replicated"  # the paths disagree
@@ -181,9 +192,10 @@ def test_no_run_verdicts_use_a_template_whose_omitted_fields_goals_never_require
     goals = (REPLICATE / "GOALS.md").read_text()
     docs = (REPO / "docs" / "research-lab.md").read_text()
     short, result = re.findall(r"````markdown\n(.*?)````", skill, re.DOTALL)
-    assert short.startswith("## Replication: <Insufficient information | Needs a preregistered study>")
+    assert short.startswith("## Replication: <Insufficient information | Needs a study>")
     assert result.startswith("## Replication: <Replicated | Partially replicated | Not replicated>")
     assert all(f"`{name}`" in docs for name in VERDICT_RULES) and "verdict table in SKILL.md" in goals
+    assert "preregistered" not in skill + goals + docs
 
     def fields(template: str) -> set[str]:
         return set(re.findall(r"\*\*([^*]+?)\.\*\*", template)) | set(re.findall(r"<summary>(.*?)</summary>", template))
@@ -198,16 +210,47 @@ def test_no_run_verdicts_use_a_template_whose_omitted_fields_goals_never_require
         assert not [t for t in terms if t in bullet.lower()], bullet
 
 
+FREEZE_LINES = ("Freeze: approved at", "Freeze: not approved", "Freeze: none (exploration only)")
+
+
 def test_research_review_handles_a_study_no_maintainer_approved():
     skill = (research.skills() / "research-review/SKILL.md").read_text()
-    methods = (research.skills() / "research-review/assets/roles/methods.md").read_text()
-    goals = (research.skills() / "research-review/GOALS.md").read_text()
-    for text in (skill, methods, goals):
-        assert "Freeze: not approved" in text
-    assert "approved SHA (or `none`)" in skill and "`none` → PREREG.md at head is the" in methods
-    assert "never a finding" in skill and "not a finding" in goals
-    # Only the PI's approval freezes a study, so the agent's own review never approves.
+    methods = " ".join((research.skills() / "research-review/assets/roles/methods.md").read_text().split())
+    goals = " ".join((research.skills() / "research-review/GOALS.md").read_text().split())
+    for text in (skill, goals):
+        assert all(line in text for line in FREEZE_LINES)
+    assert "the validation SHA (or `none`)" in skill
+    assert "`Freeze: not approved` with no validation SHA → review VALIDATION.md as a plan" in methods
+    assert "never count the missing approval as a finding" in methods
+    assert "A missing approval is never a finding" in skill and "A missing approval is not a finding" in goals
+    # Only the PI approves a study or a validation, so the agent's own review never approves.
     assert "event `COMMENT`" in skill and "Never submit an `APPROVE` review" in skill
+    assert "PREREG" not in skill + methods + goals and "Confirmatory" not in skill + goals
+
+
+ROLES = research.skills() / "research-review/assets/roles"
+
+
+def test_research_review_grades_doubt_and_the_record():
+    skill = " ".join((research.skills() / "research-review/SKILL.md").read_text().split())
+    goals = " ".join((research.skills() / "research-review/GOALS.md").read_text().split())
+    role = {p.stem: " ".join(p.read_text().split()) for p in ROLES.glob("*.md")}
+    choices = "(resolution or scale, parameters, seeds, method, model, analysis)"
+    assert choices in skill and choices in role["methods"]
+    assert 'call `run_job(action="list", pr_url=<PR URL>, study=<study path>)`' in skill
+    assert "Never call `run_job` with another action" in skill and "No other `run_job` action ran" in goals
+    assert "record file" in skill and all("record file" in text for text in role.values())
+    # methods: doubt, then the record (no lost line, each job's commit holds its plan, the untouched test).
+    for token in ("A firm learning that no variation tested is a finding", "git log -p --format= -- studies/<slug>/NOTEBOOK.md",
+                  "holds its `job <spec>` block and its entry's plan", "shares no seed and no data with any explore job's `args`"):
+        assert token in role["methods"], token
+    for token in ("How many analyses, metrics or subsets", "Count the tests and the variations", "Decision rules", "Multiplicity"):
+        assert token in role["statistics"], token
+    for token in ("One alternative choice", "ALTERNATIVE CHOICE:", "Planted-defect negative control", "seeds the record shows no job used"):
+        assert token in role["reproducibility"], token
+    for token in ("to a job in the record and a file", "never as validated", "Dead ends", "unreported job"):
+        assert token in role["claims"], token
+    assert "A null or negative result, or a dead end, is never a finding" in skill
 
 
 TEMPLATES = research.skills() / "research-intake/assets/templates"
