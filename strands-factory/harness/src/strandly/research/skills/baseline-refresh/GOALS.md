@@ -16,8 +16,8 @@ branch.
 - The branch is `study/<slug>-refresh-<version>` and did not exist before. Its STUDY.md's first
   line is `Refresh of #<PR> (<slug>)`, and its NOTEBOOK.md holds only the original's lines before
   the first `## ` entry. Its `diff -r` against the original study shows only pin lines, that first
-  line, the missing RESULTS.md and the cut NOTEBOOK.md entries. Recompute it; any other change
+  line, the missing RESULTS.md and the cut NOTEBOOK.md entries. Recompute it. Any other change
   fails.
 - Before `study` was loaded, the turn opened no PR, requested no review, armed no check, started no
   job, and changed no FINDINGS.md row. After the push, `study` was loaded with `skills` in the
-  same turn. Nothing was merged.
+  same turn, with one `Pin: <artifact> <old> -> <new>` line per pin change. Nothing was merged.

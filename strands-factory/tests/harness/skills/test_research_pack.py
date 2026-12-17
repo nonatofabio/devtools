@@ -210,7 +210,7 @@ def test_no_run_verdicts_use_a_template_whose_omitted_fields_goals_never_require
         assert not [t for t in terms if t in bullet.lower()], bullet
 
 
-FREEZE_LINES = ("Freeze: approved at", "Freeze: not approved", "Freeze: none (exploration only)")
+FREEZE_LINES = ("Freeze: approved at", "Freeze: void at", "Freeze: not approved", "Freeze: none (exploration only)")
 
 
 def test_research_review_handles_a_study_no_maintainer_approved():
@@ -220,9 +220,10 @@ def test_research_review_handles_a_study_no_maintainer_approved():
     for text in (skill, goals):
         assert all(line in text for line in FREEZE_LINES)
     assert "the validation SHA (or `none`)" in skill
-    assert "`Freeze: not approved` with no validation SHA → review VALIDATION.md as a plan" in methods
+    assert "`Freeze: not approved`: review VALIDATION.md as a plan" in methods
+    assert "`Freeze: void at <S>`: a frozen file changed after S, a finding" in methods
     assert "never count the missing approval as a finding" in methods
-    assert "A missing approval is never a finding" in skill and "A missing approval is not a finding" in goals
+    assert "A missing approval is never a finding" in " ".join(skill.split()) and "A missing approval is not a finding" in goals
     # Only the PI approves a study or a validation, so the agent's own review never approves.
     assert "event `COMMENT`" in skill and "Never submit an `APPROVE` review" in skill
     assert "PREREG" not in skill + methods + goals and "Confirmatory" not in skill + goals
@@ -241,14 +242,18 @@ def test_research_review_grades_doubt_and_the_record():
     assert "Never call `run_job` with another action" in skill and "No other `run_job` action ran" in goals
     assert "record file" in skill and all("record file" in text for text in role.values())
     # methods: doubt, then the record (no lost line, each job's commit holds its plan, the untouched test).
-    for token in ("A firm learning that no variation tested is a finding", "git log -p --format= -- studies/<slug>/NOTEBOOK.md",
-                  "holds its `job <spec>` block and its entry's plan", "shares no seed and no data with any explore job's `args`"):
+    for token in ("A firm learning that no variation tested is a finding",
+                  "git log --numstat --format= -- studies/<slug>/NOTEBOOK.md | awk '$2 != 0'",
+                  "holds its `job <spec>` block and its entry's plan", "one line `Untouched: <arg> = <values>`",
+                  "A job with `no arg` → read its job block and code", "No `Untouched:` line is a finding"):
         assert token in role["methods"], token
     for token in ("How many analyses, metrics or subsets", "Count the tests and the variations", "Decision rules", "Multiplicity"):
         assert token in role["statistics"], token
     for token in ("One alternative choice", "ALTERNATIVE CHOICE:", "Planted-defect negative control", "seeds the record shows no job used"):
         assert token in role["reproducibility"], token
-    for token in ("to a job in the record and a file", "never as validated", "Dead ends", "unreported job"):
+    for token in ("traces to the committed job block, STUDY.md or VALIDATION.md", "traces to a job in the record and a file",
+                  "cited as (`<job>` `<file>`)", "An accounting value", "traces to the record", "never as validated",
+                  "Dead ends", "unreported job"):
         assert token in role["claims"], token
     assert "A null or negative result, or a dead end, is never a finding" in skill
 

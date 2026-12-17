@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -19,7 +22,7 @@ def _flat(skill: str, name: str = "SKILL.md") -> str:
 
 
 STUDY, MEETING, REVIEW, REFRESH = _flat("study"), _flat("lab-meeting"), _flat("research-review"), _flat("baseline-refresh")
-FREEZE_LINES = ("Freeze: approved at", "Freeze: not approved", "Freeze: none (exploration only)")
+FREEZE_LINES = ("Freeze: approved at", "Freeze: void at", "Freeze: not approved", "Freeze: none (exploration only)")
 
 
 @pytest.mark.parametrize(
@@ -39,8 +42,9 @@ def test_the_study_card_template_carries_the_question_line_lab_meeting_matches()
 
 def test_the_review_freeze_lines_are_the_ones_study_and_lab_meeting_use():
     assert all(f"`{line}" in REVIEW for line in FREEZE_LINES)
-    for text in (STUDY, MEETING, DOCS):
-        assert "Freeze: approved at" in text and "Freeze: none (exploration only)" in text
+    assert all(f"`{line}" in DOCS for line in FREEZE_LINES) and all(line in MEETING for line in FREEZE_LINES)
+    for line in ("`Freeze: approved at <", "`Freeze: void at <S>`", "`Freeze: not approved`", "`Freeze: none (exploration only)`"):
+        assert line in STUDY, line
     assert "`Verdict: approve`" in MEETING and "`Verdict: approve`" in REVIEW
     # The files that may change after the validation freeze are the same in both skills.
     after = ("RESULTS.md", "NOTEBOOK.md", "FINDINGS.md")
@@ -51,7 +55,26 @@ def test_the_review_freeze_lines_are_the_ones_study_and_lab_meeting_use():
 
 def test_the_stage_names_appear_in_the_docs():
     stages = re.findall(r"^   \| `([a-z, ]+)` \|", (SKILLS / "lab-meeting/SKILL.md").read_text(), re.MULTILINE)
-    assert len(stages) == 7 and all(f"`{stage}`" in DOCS for stage in stages)
+    assert len(stages) == 8 and stages[0] == "changes requested" and all(f"`{stage}`" in DOCS for stage in stages)
+
+
+def test_the_docs_state_the_stale_approval_prerequisite_and_the_three_sources_of_numbers():
+    assert '"Dismiss stale pull request approvals when new commits are pushed" off for a program repository' in DOCS
+    for source in ("committed job block, STUDY.md or VALIDATION.md", "cites it as (`<job>` `<file>`)", "comes from `run_job list`"):
+        assert source in DOCS, source
+    claims = _flat("research-review", "assets/roles/claims.md")
+    for source in ("committed job block, STUDY.md or VALIDATION.md", "cited as (`<job>` `<file>`)", "traces to the record"):
+        assert source in claims, source
+
+
+def test_no_prose_semicolons_in_the_skills_this_pack_reads_studies_with():
+    owned = ["research-review", "lab-meeting", "baseline-refresh", "writeup", "replicate", "lab-brief"]
+    files = [p for skill in owned for p in (SKILLS / skill).rglob("*.md")]
+    files.append(Path(__file__).resolve().parents[3] / "docs" / "research-lab.md")
+    for path in files:
+        prose = re.sub(r"```.*?```", "", path.read_text(), flags=re.DOTALL).replace("TL;DR", "")
+        prose = re.sub(r"`[^`]*`", "", prose)
+        assert ";" not in prose, f"{path}: {prose[prose.index(';') - 60:prose.index(';') + 20]!r}"
 
 
 def test_the_refresh_handoff_matches_the_study_skills_refresh_entry():
@@ -83,9 +106,12 @@ def test_the_review_command_prints_each_freeze_line(tmp_path):
     study.mkdir(parents=True)
     _git(tmp_path, "init", "-q")
 
-    def commit(files: dict[Path, str]) -> str:
+    def commit(files: dict[Path, str | None]) -> str:
         for path, text in files.items():
-            path.write_text(text)
+            if text is None:
+                path.unlink()
+            else:
+                path.write_text(text)
         _git(tmp_path, "add", "-A")
         _git(tmp_path, "commit", "-qm", "change")
         return _git(tmp_path, "rev-parse", "HEAD").strip()
@@ -94,14 +120,108 @@ def test_the_review_command_prints_each_freeze_line(tmp_path):
         script = command.replace("<the validation SHA, or empty>", validation_sha).replace("studies/<slug>", "studies/demo")
         return subprocess.run(["sh", "-c", script], cwd=tmp_path, capture_output=True, text=True).stdout.strip()
 
-    commit({study / "STUDY.md": "card\n", study / "NOTEBOOK.md": "# Notebook\n", study / "run.py": "print(1)\n"})
+    notebook = "# Notebook\n\n## T1: first\n- Hypothesis: x\n"
+    commit({study / "STUDY.md": "card\n", study / "NOTEBOOK.md": notebook, study / "run.py": "print(1)\n"})
     assert freeze("") == "Freeze: none (exploration only)"
     v = commit({study / "VALIDATION.md": "plan\n", study / "analyze.py": "print(2)\n"})
     assert freeze("") == "Freeze: not approved"  # a proposed validation plan
     assert freeze(v) == f"Freeze: approved at {v}"
-    r = commit({study / "RESULTS.md": "results\n", study / "NOTEBOOK.md": "# Notebook\nmore\n", tmp_path / "FINDINGS.md": "rows\n"})
-    assert freeze(v) == f"Freeze: approved at {v}"  # results, notebook lines and rows after the freeze
-    assert freeze("f" * 40) == "Freeze: not approved"  # a commit outside the PR
+    r = commit({study / "RESULTS.md": "results\n", study / "NOTEBOOK.md": notebook + "Jobs: x\n", tmp_path / "FINDINGS.md": "rows\n"})
+    assert freeze(v) == f"Freeze: approved at {v}"  # results, added notebook lines and rows after the freeze
+    assert freeze("f" * 40) == "Freeze: void at " + "f" * 40  # a commit outside the PR
+    # Deleting VALIDATION.md after the validation SHA voids the freeze. It never reads as exploration only.
+    deleted = commit({study / "VALIDATION.md": None})
+    assert freeze(v) == f"Freeze: void at {v}"
+    _git(tmp_path, "revert", "--no-edit", deleted)
+    assert freeze(v) == f"Freeze: approved at {v}"
+    # A changed NOTEBOOK.md line, including one that starts with "-", voids it.
+    changed_line = commit({study / "NOTEBOOK.md": notebook.replace("- Hypothesis: x", "- Hypothesis: y") + "Jobs: x\n"})
+    assert freeze(v) == f"Freeze: void at {v}"
+    _git(tmp_path, "revert", "--no-edit", changed_line)
     commit({study / "analyze.py": "print(3)\n"})
-    assert freeze(v) == "Freeze: not approved"  # an analysis change after the validation jobs
+    assert freeze(v) == f"Freeze: void at {v}"  # an analysis change after the validation jobs
     assert r != v
+
+
+RECORD = {
+    "pr": "example-org/lab-program#7",
+    "jobs": [
+        {"job": "t1-s1", "phase": "explore", "args": {"seed": 1, "data": "train-v1", "model": "small", "n": 30}},
+        {"job": "t2", "phase": "explore", "args": {"seed": [2, 3], "data": "train-v1", "model": "small", "n": 100}},
+        {"job": "t3", "phase": "explore", "args": {"seed": 4}},  # data, model and n come from the code
+        {"job": "validate", "phase": "validate", "args": {"seed": 101, "data": "heldout-v2", "model": "large", "n": 300}},
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("untouched", "printed"),
+    [
+        (("seed", "101, 102"), []),  # new seeds
+        (("seed", "3, 101"), ["t2 3"]),  # a seed inside a list of seeds
+        (("data", "heldout-v2"), ["t3 no arg"]),  # held-out data, one job takes its data from the code
+        (("data", "train-v1"), ["t1-s1 train-v1", "t2 train-v1", "t3 no arg"]),
+        (("model", "large"), ["t3 no arg"]),  # another model, while seeds and data may stay equal
+        (("model", "small"), ["t1-s1 small", "t2 small", "t3 no arg"]),
+        (("n", "300"), ["t3 no arg"]),  # another operating point
+        (("n", "30, 300"), ["t1-s1 30", "t3 no arg"]),
+    ],
+)
+def test_the_methods_pass_checks_the_declared_untouched_input_against_every_exploration_job(tmp_path, untouched, printed):
+    methods = (SKILLS / "research-review/assets/roles/methods.md").read_text()
+    (script,) = re.findall(r"```python\n(.*?)```", methods, re.DOTALL)
+    script = "\n".join(line.removeprefix("   ") for line in script.splitlines())
+    (tmp_path / "untouched.py").write_text(script)
+    (tmp_path / "record.json").write_text(json.dumps(RECORD))
+    arg, values = untouched
+    out = subprocess.run(
+        [sys.executable, "untouched.py", arg, values, "record.json"], cwd=tmp_path, capture_output=True, text=True, check=True
+    ).stdout
+    assert out.splitlines() == printed  # the validate job's own values never count
+    flat = " ".join(methods.split())
+    assert "`python3 untouched.py <arg> \"<values>\" <record file>`" in flat
+    assert all(f"`{axis} = " in flat for axis in ("seed", "data", "model", "n"))
+
+
+def test_the_pin_lines_baseline_refresh_hands_over_are_the_lines_the_study_script_applies(tmp_path):
+    fmt = "`Pin: <artifact> <old> -> <new>`"
+    assert fmt in REFRESH and fmt in STUDY
+    (example,) = re.findall(r"such as `(Pin: [^`]+)`", REFRESH)
+    study_md = (SKILLS / "study/SKILL.md").read_text()
+    blocks = [textwrap.dedent(b) for _, b in re.findall(r"^( *)```bash\n(.*?)^\1```", study_md, re.M | re.S)]
+    (command,) = [b for b in blocks if b.startswith("python3 - <scratch>/pins.txt")]
+    script = command.split("<<'EOF'\n", 1)[1].rsplit("EOF", 1)[0]
+    artifact, old, new = re.fullmatch(r"Pin: (\S+) (\S+) -> (\S+)", example).groups()
+    # The original study pins the artifact in requirements.txt and in its T1 job block.
+    original = tmp_path / "studies" / "demo"
+    original.mkdir(parents=True)
+    block = f'{{"entrypoint": "run.py", "analysis": "summarize.py", "args": {{"seed": 1, "{artifact}": "{old}"}},\n' \
+            ' "instance_type": "ml.m5.large", "instance_count": 1, "max_runtime_minutes": 30}\n'
+    (original / "STUDY.md").write_text("# Study: demo\n")
+    (original / "NOTEBOOK.md").write_text(f"# Notebook: demo\n\n## T1: first\n\n```job t1\n{block}```\n\nWhat we saw: 0.9\n")
+    (original / "requirements.txt").write_text(f"{artifact}=={old}\n")
+    (original / "RESULTS.md").write_text("results\n")
+    # baseline-refresh step 4: copy, drop RESULTS.md, cut the notebook, change only the pin lines.
+    refresh = tmp_path / "studies" / "demo-refresh"
+    (cut,) = re.findall(r"`(sed -i '/\^## /,\$d' studies/<refresh slug>/NOTEBOOK\.md)`", (SKILLS / "baseline-refresh/SKILL.md").read_text())
+    subprocess.run(["cp", "-r", str(original), str(refresh)], check=True)
+    (refresh / "RESULTS.md").unlink()
+    subprocess.run(["sh", "-c", cut.replace("<refresh slug>", "demo-refresh")], cwd=tmp_path, check=True)
+    (refresh / "requirements.txt").write_text(f"{artifact}=={new}\n")
+    (refresh / "STUDY.md").write_text("Refresh of #7 (demo)\n# Study: demo\n")
+    # The study skill's refresh entry: the handed-over Pin line moves the pin inside the copied block.
+    (tmp_path / "pins.txt").write_text(example + "\n")
+    argv = [sys.executable, "-", "pins.txt", "studies/demo/NOTEBOOK.md", "studies/demo-refresh", "T1"]
+    run = subprocess.run(argv, input=script, cwd=tmp_path, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    notebook = (refresh / "NOTEBOOK.md").read_text()
+    assert "## R1: rerun of T1" in notebook and "```job r1\n" in notebook
+    assert f'"{artifact}": "{new}"' in notebook and old not in notebook
+
+
+def test_the_untouched_line_the_methods_pass_reads_is_the_line_the_template_and_study_write():
+    line = "`Untouched: <arg> = <values>`"
+    assert line in STUDY and line in DOCS and line in _flat("research-review", "assets/roles/methods.md")
+    template = (SKILLS / "research-intake/assets/templates/VALIDATION.md").read_text()
+    (arg,) = re.findall(r"^Untouched: (\w+) = \S", template, re.MULTILINE)
+    assert f"`{arg} = " in _flat("research-review", "assets/roles/methods.md")
