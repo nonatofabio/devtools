@@ -432,7 +432,7 @@ def make_run_job(gh: GitHubSettings, settings: JobSettings, client: Callable[[st
 
     @tool(name=RUN_JOB_TOOL_NAME)
     def run_job(
-        action: str, pr_url: str = "", study: str = "", spec: str = "primary", job: str = ""
+        action: str, pr_url: str = "", study: str = "", spec: str = "", job: str = "", phase: str = "explore"
     ) -> dict[str, Any]:
         """Start, check or stop a study's preregistered SageMaker training job.
 
@@ -447,11 +447,12 @@ def make_run_job(gh: GitHubSettings, settings: JobSettings, client: Callable[[st
             study: For start: the study directory in the repository, e.g. studies/<slug>.
             spec: For start: the job spec name in PREREG.md.
             job: For status and stop: the job name that start returned.
+            phase: For start: explore (a NOTEBOOK.md test) or validate (a VALIDATION.md job).
         """
         verb = (action or "").strip().lower()
         try:
             if verb == "start":
-                out = start_job(gh, settings, client, pr_url=pr_url, study=study, spec=spec)
+                out = start_job(gh, settings, client, pr_url=pr_url, study=study, spec=spec or "primary")
             elif verb == "status":
                 name = _own_job(settings, job)
                 d = client("sagemaker").describe_training_job(TrainingJobName=name)
