@@ -151,7 +151,7 @@ MANAGED_NAME_PREFIX = "strandly-managed"  # S3 bucket name prefix the agent must
 # --- research jobs (ResearchJobsStack; harness tools/run_job.py) ---
 # The tag keys of every training job; the agent may create a job with exactly these. Mirrors
 # strandly.tools.run_job.JOB_TAG_KEYS (tests/test_infra_constants_sync.py).
-JOB_TAG_KEYS = ("ManagedBy", "repo", "pr", "sha", "study", "spec", "approver")
+JOB_TAG_KEYS = ("ManagedBy", "repo", "pr", "sha", "study", "spec", "phase", "approver", "approval")
 # The check runner's job-name prefix variable. Mirrors strandly.core.config.JOB_PREFIX.
 JOB_PREFIX_ENV = "STRANDLY_JOB_PREFIX"
 

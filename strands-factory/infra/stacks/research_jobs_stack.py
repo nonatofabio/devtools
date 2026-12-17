@@ -2,8 +2,10 @@
 
 On with ``-c research_jobs=true`` and ``-c research_jobs_image=<ECR image URI>``. The agent runtime
 may create, read and stop only this deployment's training jobs (``<tag>-*``), only while tagging them,
-and may pass only the job role, only to SageMaker. It writes study code under ``code/``. Only the job
-role writes results under ``jobs/``. The sandbox reads both and writes neither. The grants attach to
+and may pass only the job role, only to SageMaker. It writes study code under ``code/``. It alone
+writes the job ledger under ``ledger/``. Only the job role writes results under ``jobs/``. The
+sandbox reads code and results, writes neither, and cannot read ledger entries. No principal may
+delete an object or an object version under ``code/``, ``jobs/`` or ``ledger/``. The grants attach to
 the agent and sandbox roles by their fixed names, so deploy this stack after both exist.
 See docs/research-jobs.md.
 """
@@ -52,6 +54,8 @@ class ResearchJobsStack(Stack):
             removal_policy=RemovalPolicy.RETAIN,
         )
         code, results = bucket.arn_for_objects("code/*"), bucket.arn_for_objects("jobs/*")
+        ledger = bucket.arn_for_objects("ledger/*")
+        agent_role = iam.Role.from_role_name(self, "AgentExecRole", naming.agent_runtime_exec_role)
 
         role = iam.Role(
             self,
@@ -101,6 +105,27 @@ class ResearchJobsStack(Stack):
                 conditions={"ArnNotEquals": {"aws:PrincipalArn": role.role_arn}},
             )
         )
+        # The job ledger is the record of every job: only the agent runtime's tool code writes it.
+        bucket.add_to_resource_policy(
+            iam.PolicyStatement(
+                sid="LedgerOnlyFromTheAgent",
+                effect=iam.Effect.DENY,
+                principals=[iam.AnyPrincipal()],
+                actions=["s3:PutObject"],
+                resources=[ledger],
+                conditions={"ArnNotEquals": {"aws:PrincipalArn": agent_role.role_arn}},
+            )
+        )
+        # Evidence is never deleted, by any principal: the versioned bucket keeps every version.
+        bucket.add_to_resource_policy(
+            iam.PolicyStatement(
+                sid="EvidenceIsNeverDeleted",
+                effect=iam.Effect.DENY,
+                principals=[iam.AnyPrincipal()],
+                actions=["s3:DeleteObject", "s3:DeleteObjectVersion"],
+                resources=[code, results, ledger],
+            )
+        )
 
         request_tag = {f"aws:RequestTag/{MANAGED_BY_TAG_KEY}": naming.agent_tag}
         tag_keys = {"aws:TagKeys": list(JOB_TAG_KEYS)}
@@ -108,7 +133,7 @@ class ResearchJobsStack(Stack):
             self,
             "AgentPolicy",
             policy_name=f"{naming.hyphen}-research-jobs-agent",
-            roles=[iam.Role.from_role_name(self, "AgentExecRole", naming.agent_runtime_exec_role)],
+            roles=[agent_role],
             statements=[
                 iam.PolicyStatement(
                     sid="CreateResearchJobs",
@@ -138,6 +163,15 @@ class ResearchJobsStack(Stack):
                     conditions={"StringEquals": {"iam:PassedToService": "sagemaker.amazonaws.com"}},
                 ),
                 iam.PolicyStatement(sid="WriteResearchCode", actions=["s3:PutObject"], resources=[code]),
+                iam.PolicyStatement(
+                    sid="RecordResearchJobs", actions=["s3:GetObject", "s3:PutObject"], resources=[ledger]
+                ),
+                iam.PolicyStatement(
+                    sid="ListResearchJobs",
+                    actions=["s3:ListBucket"],
+                    resources=[bucket.bucket_arn],
+                    conditions={"StringLike": {"s3:prefix": "ledger/*"}},
+                ),
             ],
         )
         iam.Policy(
