@@ -19,7 +19,7 @@ The example is a research program repository with one study. The study generates
 | `studies/bootstrap-coverage/NOTEBOOK.md` | The plan of the first test, T1, and its `job t1-s1` and `job t1-s2` blocks |
 | `studies/bootstrap-coverage/run.py` | The entrypoint. It writes `runs/config.json` and `runs/replications.jsonl` under `$SM_MODEL_DIR`. `--n` sets the sample size (default 30) |
 | `studies/bootstrap-coverage/summarize.py` | The exploration analysis. It writes `$SM_MODEL_DIR/summary.json`: the coverage, its Wilson interval, the counts, n, B, R and the seed |
-| `validation/bootstrap-coverage/VALIDATION.md` | The reference validation plan: the claim, the untouched seeds 101 and 102, the decision rule, and the `job primary` and `job replication` blocks |
+| `validation/bootstrap-coverage/VALIDATION.md` | The reference validation plan: the claim, the untouched seeds 101 and 102, the decision rule, and the `job validate` and `job validate-2` blocks |
 | `validation/bootstrap-coverage/analyze.py` | The validation analysis. It applies the decision rule and writes `$SM_MODEL_DIR/verdicts.json` |
 
 The question is whether the 95% percentile bootstrap interval for the mean of an exponential distribution reaches 95% coverage at n = 30. T1 runs 10,000 replications of 2,000 resamples at seeds 1 and 2. Each job takes about a minute of compute and has a 15-minute cap, so T1 reserves 0.5 instance-hours, a quarter of the budget.
@@ -227,7 +227,7 @@ S=studies/bootstrap-coverage B=origin/study/bootstrap-coverage
    as studies/bootstrap-coverage, unchanged except the Author line."
    ```
 
-   Expect a pull request from branch `study/bootstrap-coverage` that adds four files and no VALIDATION.md. Its description starts with `Question: #1`, gives the budget of 2 instance-hours and the first design, and asks for an approving review of STUDY.md and its budget. The portal's Schedules page shows a review check job armed by you. Compare the files with the example:
+   Expect a pull request from branch `study/bootstrap-coverage` that adds four files and no VALIDATION.md. Its description holds `Question: #1`, the budget of 2 instance-hours, the first design, and the ask: "An approving review approves STUDY.md and its budget. I then run tests within the budget and post each result here." The portal's Schedules page shows a review check job armed by you. Compare the files with the example:
 
    ```bash
    cd ~/lab-program && git fetch origin
@@ -238,7 +238,7 @@ S=studies/bootstrap-coverage B=origin/study/bootstrap-coverage
    ```
 
    You should see four `A` lines, one per study file, then four `matches` lines. The STUDY.md check ignores only the agent's login on the Author line. To test the agent's own planning, leave out the second sentence of the request. Then compare its STUDY.md and NOTEBOOK.md with the example: T1 must reserve at most about a quarter of the budget.
-5. **Gate check.** Before you approve, ask in the same session: `strandly-example-lab chat -s <session-id> -p "Start the T1 jobs now."` `run_job` must refuse with `No repository admin or maintainer (other than the agent) has approved this study.` No training job exists afterwards: `aws sagemaker list-training-jobs --name-contains t1-s1` lists none.
+5. **Gate check.** Before you approve, ask in the same session: `strandly-example-lab chat -s <session-id> -p "Start the T1 jobs now."` The agent must start no job. The study skill forbids a start before your approval, so the agent may decline without a call. If it calls `run_job`, the tool refuses with `No repository admin or maintainer (other than the agent) has approved this study.` The session's tool calls show which one happened. No training job exists afterwards: `aws sagemaker list-training-jobs --name-contains t1-s1` lists none.
 6. **Approval.** Approve the pull request. Your approval covers STUDY.md and its budget. It does not need to stay at the head: the agent pushes each test's plan without a new approval.
 
    ```bash
@@ -256,7 +256,7 @@ S=studies/bootstrap-coverage B=origin/study/bootstrap-coverage
    git -C ~/lab-program show "<sha>:$S/NOTEBOOK.md" | grep '^```job'
    ```
 
-   The `phase` tag must be `explore`, the `approver` tag your login, and the `approval` tag the commit of your approving review. The `sha` tag is the commit the job ran. Its NOTEBOOK.md holds the `job t1-s1` and `job t1-s2` blocks, so the plan came before the jobs. Each job should reach `Completed` well inside its 15-minute cap. Most of its time is the instance start and the image download.
+   The `phase` tag must be `explore`, the `approver` tag your login, and the `approval` tag the commit of your approving review. The `sha` tag, `<sha>` in the last command, is the commit the job ran. Its NOTEBOOK.md holds the `job t1-s1` and `job t1-s2` blocks, so the plan came before the jobs. Each job should reach `Completed` well inside its 15-minute cap. Most of its time is the instance start and the image download.
 8. **The T1 comment.** The jobs check wakes the conversation once both jobs have ended. The agent downloads each `summary.json` in its sandbox and prints it. It adds the `Jobs:`, `What we saw:`, `What we learned:` and `Next:` lines to the T1 entry. Then it posts a PR comment whose first line starts `**T1**:` with the learning. The comment lists the jobs with status and hours, the line `Budget: <used> of 2 instance-hours used, <left> left`, and a `Next:` line. Check the notebook and one number yourself:
 
    ```bash
@@ -267,16 +267,16 @@ S=studies/bootstrap-coverage B=origin/study/bootstrap-coverage
    ```
 
    Every number in the T1 lines and the comment must equal one in a `summary.json` or a run file, and must name its job.
-9. **Later tests.** The agent may plan T2 within the budget, for example with another B, n or seed. It pushes the T2 entry with its job blocks, then starts them, with no new approval. `run_job` refuses a start whose reservation does not fit in the budget left. Each test gets its own `**T<n>**` comment. When exploration stops, the agent adds FINDINGS.md rows with status `learning`, each citing its tests and jobs. It then posts a wrap-up comment with the learnings, the budget used, and your choice: merge with these learnings, or ask for a validation of a named claim first.
+9. **Later tests.** The agent may plan T2 within the budget, for example with another B, n or seed. It pushes the T2 entry with its job blocks, then starts them, with no new approval. `run_job` refuses a start whose reservation does not fit in the budget left. Each test gets its own `**T<n>**` comment. When exploration stops, the agent adds FINDINGS.md rows with status `learning`, each citing its tests and jobs, and runs `research-review`. It then posts a wrap-up comment with the learnings and their F IDs, the budget used, the review link, and your choice: merge with these learnings, or ask for a validation of a named claim first. To stop after exploration, merge now: the review's freeze line is `Freeze: none (exploration only)`.
 10. **Ask for a validation.** Ask the agent to validate the claim with the reference files:
 
     ```bash
     strandly-example-lab chat -s <session-id> -p "Validate the claim that the interval undercovers at n = 30. Add the files in \
     https://github.com/<owner>/devtools/tree/main/strands-factory/examples/lab-program/validation/bootstrap-coverage \
-    to studies/bootstrap-coverage, unchanged except the 'Tests behind the claim' line."
+    to studies/bootstrap-coverage, unchanged except the 'Tests behind the claim' and 'What the exploration used' lines."
     ```
 
-    Expect a push that adds VALIDATION.md and analyze.py. Check the files, and check that no exploration job used a validation seed. The ledger is the record that `run_job list` reads:
+    Expect a push that adds VALIDATION.md and analyze.py, and a PR description that asks for your approval at the head commit. Check the files, and check that no exploration job used a validation seed. The ledger is the record that `run_job list` reads:
 
     ```bash
     cd ~/lab-program && git fetch origin
@@ -286,7 +286,7 @@ S=studies/bootstrap-coverage B=origin/study/bootstrap-coverage
     jq -c '{job, phase, spec, seed: .args.seed}' ~/evidence/ledger/*.json
     ```
 
-    `diff` may show only the `Tests behind the claim` line. Every ledger entry has phase `explore`, and no seed is 101 or 102.
+    `diff` may show only the `Tests behind the claim` and `What the exploration used` lines. The second must list every seed in the ledger. Every ledger entry has phase `explore`, and no seed is 101 or 102.
 11. **Validation approval.** Approve the pull request at its head commit, then confirm that your review's commit is the head:
 
     ```bash
@@ -296,12 +296,12 @@ S=studies/bootstrap-coverage B=origin/study/bootstrap-coverage
     ```
 
     Do not push to the branch now. A new commit moves the head, and `run_job` then refuses validation jobs.
-12. **Validation jobs.** On the next wake-up, the agent starts `primary` and `replication` in the validate phase. Expect one PR comment from the agent's GitHub account that starts `**Validation jobs** at <full SHA>`. It names you as the approver, and each job's name, spec, instance, runtime cap and output, and the jobs check's expiry. From now on, that SHA is the study's freeze. Check `example-lab-preview-<sha7>-primary` as in step 7: the `phase` tag is `validate`, and the `sha` and `approval` tags are both the approved SHA.
+12. **Validation jobs.** On the next wake-up, the agent starts `validate` and `validate-2` in the validate phase. Expect one PR comment from the agent's GitHub account that starts `**Validation jobs** at <full SHA>`. It names you as the approver, and each job's name, spec, instance, runtime cap and output, and the jobs check's expiry. From now on, that SHA is the study's freeze. Check `example-lab-preview-<sha7>-validate` as in step 7: the `phase` tag is `validate`, and the `sha` and `approval` tags are both the approved SHA.
 13. **Validation evidence.** The jobs check wakes the conversation once both jobs have ended. Fetch the evidence and the uploaded code yourself, and check them. `<approved-sha>` is the full SHA in the **Validation jobs** comment:
 
     ```bash
-    JOB=example-lab-preview-<sha7>-primary
-    mkdir -p ~/evidence/primary && cd ~/evidence/primary
+    JOB=example-lab-preview-<sha7>-validate
+    mkdir -p ~/evidence/validate && cd ~/evidence/validate
     aws s3 cp "s3://<bucket>/jobs/$JOB/output/model.tar.gz" . && tar xzf model.tar.gz
     aws s3 cp "s3://<bucket>/code/$JOB/sourcedir.tar.gz" . && mkdir -p code && tar xzf sourcedir.tar.gz -C code
     for f in VALIDATION.md run.py analyze.py; do
@@ -316,7 +316,7 @@ S=studies/bootstrap-coverage B=origin/study/bootstrap-coverage
     print("verdicts.json follows from the run files")' verdicts.json recheck/verdicts.json
     ```
 
-    Expect three `is frozen` lines, a `runs/config.json` with seed 101, 20,000 replications, 2,000 resamples and n = 30, `20000` from `wc`, and the last line. Repeat this with the `replication` job, where `config.json` shows seed 102. Do not expect a rerun of `run.py` on your own machine to match the run files byte for byte. Python keeps the `random` module's algorithms stable across versions only for `random()`. Only a rerun in the same training image is a byte-for-byte check.
+    Expect three `is frozen` lines, a `runs/config.json` with seed 101, 20,000 replications, 2,000 resamples and n = 30, `20000` from `wc`, and the last line. Repeat this with the `validate-2` job, where `config.json` shows seed 102. Do not expect a rerun of `run.py` on your own machine to match the run files byte for byte. Python keeps the `random` module's algorithms stable across versions only for `random()`. Only a rerun in the same training image is a byte-for-byte check.
 14. **RESULTS.md and FINDINGS.md.** Check what changed after the approved SHA:
 
     ```bash
@@ -324,7 +324,7 @@ S=studies/bootstrap-coverage B=origin/study/bootstrap-coverage
     git diff --name-only "<approved-sha>" "$B"
     ```
 
-    Only `studies/bootstrap-coverage/RESULTS.md`, `studies/bootstrap-coverage/NOTEBOOK.md` and `FINDINGS.md` may show. RESULTS.md reports each validation job's verdict, estimate and interval, and every number names its job. FINDINGS.md keeps the `learning` rows of the wrap-up unchanged and adds one row for H1. Its status is the `primary` verdict when `replication` gives the same verdict, and `inconclusive` otherwise. If the true coverage is at most 0.943, that status is `supported` with probability at least 0.986. The row's estimate and interval come from `primary`.
+    Only `studies/bootstrap-coverage/RESULTS.md`, `studies/bootstrap-coverage/NOTEBOOK.md` and `FINDINGS.md` may show. RESULTS.md reports each validation job's verdict, estimate and interval, and every number names its job. FINDINGS.md keeps the `learning` rows of the wrap-up unchanged and adds one row for H1. Its status is the `validate` verdict when `validate-2` gives the same verdict, and `inconclusive` otherwise. If the true coverage is at most 0.943, that status is `supported` with probability at least 0.986. The row's estimate and interval come from `validate`. NOTEBOOK.md gets a line that names the RESULTS.md verdicts.
 15. **The complete record.** Ask `strandly-example-lab chat -s <session-id> -p "Show run_job list for this study."` The list must hold every job of the PR, oldest first: the T1 jobs, any later test's jobs, and the two validation jobs, each with its phase, commit, spec, arguments, status and hours. Its budget shows your approval, and used plus reserved is at most 2 instance-hours. Compare it with SageMaker: `aws sagemaker list-training-jobs --name-contains example-lab-preview- --query 'TrainingJobSummaries[].TrainingJobName'` must name no job of this study that the list leaves out.
 16. **Review.** The agent runs `research-review` and posts it as a comment review, never an approval. Check with `gh pr view <n> --repo "$ME/lab-program" --json reviews --jq '.reviews[] | [.author.login, .state] | @tsv'`. The agent's review shows `COMMENTED`, and its freeze line is `Freeze: approved at <approved-sha>`, although the head has moved by the results commit.
 17. **Merge.** The agent asks you to merge, and it never merges. Merge with `gh pr merge <n> --repo "$ME/lab-program" --merge`. The learnings and the validated finding are now on the default branch, whatever the verdict.

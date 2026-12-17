@@ -20,6 +20,9 @@ know by how much. NOTEBOOK.md records how this changes.
 
 ## Budget
 
+The body is strict JSON with one key, `instance_hours`. A job reserves `instance_count` ×
+`max_runtime_minutes` / 60 of them.
+
 ```budget
 {"instance_hours": 2}
 ```
@@ -43,4 +46,4 @@ seeds 1 and 2. The interval runs from the 50th to the 1,950th ordered resample m
 and (B - B/40)-th values, as in Efron and Tibshirani 1993, section 13.3). The sample size, the
 distribution and B stay fixed. The seed varies, to show the Monte Carlo spread. If both seeds give
 a Wilson interval below 0.95, T2 checks whether the shortfall survives a change of B or n. If
-either interval holds 0.95, T2 adds replications.
+either interval holds 0.95, T2 adds replications. NOTEBOOK.md's T1 entry holds its job blocks.
