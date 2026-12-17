@@ -1,7 +1,7 @@
 """Simulate 95% percentile bootstrap intervals for the mean of Exponential(1) samples of size ``--n``.
 
 Writes ``runs/config.json`` and one JSON line per replication to ``runs/replications.jsonl`` under
-``$SM_MODEL_DIR``. Standard library only; the data is generated here from ``--seed``.
+``$SM_MODEL_DIR``. Standard library only. The data is generated here from ``--seed``.
 """
 
 import argparse

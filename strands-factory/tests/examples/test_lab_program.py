@@ -142,11 +142,16 @@ def test_t1_reserves_at_most_a_quarter_of_the_budget(monkeypatch: pytest.MonkeyP
     assert reserved + validation <= budget["instance_hours"]
 
 
-def test_validation_seeds_appear_in_no_notebook_block() -> None:
-    explored = {job["args"]["seed"] for job in _blocks("NOTEBOOK.md").values()}
-    validated = [job["args"]["seed"] for job in _blocks("VALIDATION.md").values()]
-    assert explored == {1, 2} and validated == [101, 102]
-    assert not explored & set(validated)
+def test_the_untouched_seeds_appear_in_no_notebook_block() -> None:
+    """VALIDATION.md declares its untouched input on one line, and no exploration job uses it."""
+    text = (PROGRAM / VALIDATION / "VALIDATION.md").read_text()
+    section = text.split("## The untouched test\n", 1)[1].split("\n## ", 1)[0]
+    (declared,) = re.findall(r"^Untouched: (\S+) = (.+)$", section, re.M)
+    arg, values = declared[0], [int(v) for v in declared[1].split(", ")]
+    assert (arg, values) == ("seed", [101, 102])
+    explored = [job["args"][arg] for job in _blocks("NOTEBOOK.md").values()]
+    assert explored == [1, 2] and not set(explored) & set(values)
+    assert [job["args"][arg] for job in _blocks("VALIDATION.md").values()] == values
     # The untouched test keeps the explored design apart from its seeds and replications.
     t1, validate = _blocks("NOTEBOOK.md")["t1-s1"], _blocks("VALIDATION.md")["validate"]
     assert (t1["args"]["n"], t1["args"]["bootstrap"]) == (
@@ -173,7 +178,7 @@ def test_the_launcher_explores_at_a_tiny_scale(tmp_path: Path) -> None:
         30,
     )
     raw = (model / "runs" / "replications.jsonl").read_bytes()
-    # A seed fixes the run files on one interpreter; another seed gives other files.
+    # A seed fixes the run files on one interpreter. Another seed gives other files.
     for seed, same in ((1, True), (2, False)):
         again = tmp_path / f"again-{seed}"
         _run(
