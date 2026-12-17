@@ -1,9 +1,9 @@
 ---
 name: research-triage
 description: >
-  Go/no-go on a research question or proposal BEFORE anyone writes a preregistration: novelty
-  against prior work and FINDINGS.md, agenda fit, feasibility, statistical power, cost, data
-  licence, and what could embarrass the PI. TRIGGER on "should we study this", "triage this
+  Go/no-go on a research question or proposal BEFORE anyone opens a study: novelty against prior
+  work and FINDINGS.md, agenda fit, feasibility, whether the budget can teach us something, cost,
+  data licence, and what could embarrass the PI. TRIGGER on "should we study this", "triage this
   proposal", "go/no-go", or after research-intake posts a proposal. SKIP once the PI has approved
   the study, and for software tasks (triage). Verdict: accept / defer / redirect / reject /
   escalate.
@@ -24,9 +24,9 @@ claim to check, not evidence.
 
 The verdict gates what follows:
 
-- `accept` means "write the preregistration", not "run it". The PI's approval of the study PR at
-  its head commit is still the gate for confirmatory work.
-- `defer`, `redirect`, `reject` and `escalate` stop work: no PREREG.md, no study branch, no further
+- `accept` means "open the study PR", not "run it". The PI's approval of STUDY.md and its budget
+  is still the gate for every cloud job.
+- `defer`, `redirect`, `reject` and `escalate` stop work: no STUDY.md, no study branch, no further
   probe. Name the alternative every time: what unblocks a `defer`, the better question or design
   for a `redirect`, the reason for a `reject`, the decision only the PI can make for an `escalate`.
 - A data-licence fail is always `reject`.
