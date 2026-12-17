@@ -1,4 +1,4 @@
-"""Simulate 95% percentile bootstrap intervals for the mean of Exponential(1) samples of size 30.
+"""Simulate 95% percentile bootstrap intervals for the mean of Exponential(1) samples of size ``--n``.
 
 Writes ``runs/config.json`` and one JSON line per replication to ``runs/replications.jsonl`` under
 ``$SM_MODEL_DIR``. Standard library only; the data is generated here from ``--seed``.
@@ -12,7 +12,6 @@ import platform
 import random
 from pathlib import Path
 
-N = 30
 TRUE_MEAN = 1.0
 
 
@@ -34,12 +33,12 @@ def bootstrap_means(sample: list[float], b: int, rng: random.Random) -> list[flo
     return [math.fsum(rng.choices(sample, k=n)) / n for _ in range(b)]
 
 
-def replicate(rng: random.Random, b: int) -> dict:
+def replicate(rng: random.Random, b: int, n: int) -> dict:
     """One replication: draw a sample, bootstrap it, and check whether the interval covers 1."""
-    sample = [rng.expovariate(1.0) for _ in range(N)]
+    sample = [rng.expovariate(1.0) for _ in range(n)]
     lower, upper = percentile_interval(bootstrap_means(sample, b, rng))
     return {
-        "mean": math.fsum(sample) / N,
+        "mean": math.fsum(sample) / n,
         "lower": lower,
         "upper": upper,
         "covered": lower <= TRUE_MEAN <= upper,
@@ -51,16 +50,19 @@ def main() -> None:
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--replications", type=int, required=True)
     parser.add_argument("--bootstrap", type=int, required=True)
+    parser.add_argument("--n", type=int, default=30, help="the sample size (default 30)")
     args = parser.parse_args()
+    if args.n < 1:
+        parser.error("--n must be at least 1")
 
     runs = Path(os.environ["SM_MODEL_DIR"]) / "runs"
     runs.mkdir(parents=True, exist_ok=True)
-    config = {**vars(args), "n": N, "true_mean": TRUE_MEAN, "python": platform.python_version()}
+    config = {**vars(args), "true_mean": TRUE_MEAN, "python": platform.python_version()}
     (runs / "config.json").write_text(json.dumps(config, indent=2) + "\n")
     rng = random.Random(args.seed)
     with open(runs / "replications.jsonl", "w") as out:
         for rep in range(args.replications):
-            out.write(json.dumps({"rep": rep, **replicate(rng, args.bootstrap)}) + "\n")
+            out.write(json.dumps({"rep": rep, **replicate(rng, args.bootstrap, args.n)}) + "\n")
 
 
 if __name__ == "__main__":

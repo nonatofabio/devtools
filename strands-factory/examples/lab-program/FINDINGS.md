@@ -1,11 +1,14 @@
 # Findings
 
-One row per claim. A merged study PR adds or updates its rows. Negative results get rows too.
+The lab's learnings and validated claims, one row each. A merged study PR adds its rows. Dead ends
+and negative learnings get rows too.
 
-Status is one of `supported`, `not supported`, `inconclusive`, `retracted`. Effect and interval
-come from the study's `verdicts.json`, never from a sandbox run.
+Status is `learning` (from exploration tests), `supported`, `not supported` or `inconclusive` (only
+from a validation run's `verdicts.json`), or `retracted`. Every effect and interval names its job.
+No number comes from a sandbox run.
 
-| ID | Claim | Status | Effect | Interval | Evidence | Study |
+| ID | Finding | Status | Effect | Interval | Evidence | Study |
 |---|---|---|---|---|---|---|
 
-A retraction keeps its row, sets the status to `retracted`, and links the reason.
+Nobody edits an old row. A retraction keeps its row, sets the status to `retracted`, and links the
+reason.

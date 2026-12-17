@@ -18,7 +18,7 @@ minutes on one CPU, with data the lab generates.
 
 - Data: public, reproducible data whose licence allows the use, or data the lab generates. No
   personal data.
-- Compute: at most 1 instance-hour on `ml.m5.large` per study.
+- Compute: at most 2 instance-hours on `ml.m5.large` per study.
 - Time: one study per week.
 
 ## What could embarrass us
