@@ -41,8 +41,10 @@ Edit these bullets to change coverage, nothing else.
    bullet, one per program repository. Each returns link-bearing bullets or "nothing new". Scoped
    to one source → run only that one.
 3. **Merge.** Drop a paper that appears twice (arXiv and a venue); keep the venue link. Rank
-   papers by the topics and keep at most 8. Report study verdicts exactly as the gatherer quoted
-   them; a `not supported` or `inconclusive` study gets the same space as a supported one.
+   papers by the topics and keep at most 8. Report study rows exactly as the gatherer quoted
+   them, and say which are learnings and which are validated: a `learning` row is what the lab's
+   tests showed, and only `supported`, `not supported` and `inconclusive` rows are validated. A
+   negative learning or a `not supported` row gets the same space as a supported one.
 4. **Write.** The TL;DR last (1-2 lines, nothing that is not below). `write` the file (a directory
    → `lab-brief-<today>.md`) and print the TL;DR.
 
@@ -59,8 +61,9 @@ Edit these bullets to change coverage, nothing else.
   the year, then `web_fetch` the page to confirm the date. Drop anything you cannot date. At most
   4 bullets."
 - **Program repository**: "Via `use_github`, list the PRs merged in `<repo>` in `<window>` that
-  touch `studies/` or `FINDINGS.md`. For each, quote the verdicts from its RESULTS.md and the
-  FINDINGS.md rows its diff adds or changes, with the PR link."
+  touch `studies/` or `FINDINGS.md`. For each, quote the FINDINGS.md rows its diff adds or
+  changes with their status (`learning` or a validated verdict), and the verdicts from its
+  RESULTS.md when it has one, with the PR link."
 
 ## Format
 
@@ -71,7 +74,7 @@ Edit these bullets to change coverage, nothing else.
 - <1-2 line summary of everything below>
 
 ## Lab
-- **<study>**: H1 <verdict>, <estimate and interval as RESULTS.md states them> ([#<PR>](link))
+- **<study>**: <learning | validated: H1 verdict>, <the finding, estimate and interval as the row states them> ([#<PR>](link))
 
 ## Papers
 - **<title>**: <the claim, as the authors state it>; <why it matters to the agenda> ([arXiv](link))
