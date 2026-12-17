@@ -1,4 +1,4 @@
-"""Apply the frozen H1 rule of PREREG.md to the run files and write ``$SM_MODEL_DIR/verdicts.json``.
+"""Apply the H1 rule of VALIDATION.md to the run files and write ``$SM_MODEL_DIR/verdicts.json``.
 
 Standard library only. Reads ``runs/config.json`` and ``runs/replications.jsonl``.
 """
