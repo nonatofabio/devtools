@@ -156,18 +156,22 @@ def test_the_stage_rules_state_each_condition_of_the_contract():
     for token in (
         "`admin` or `maintain`", "Only maintainers and your own login move a stage",
         "your own latest comment that starts with **Validation jobs**",
-        "when a maintainer's `APPROVED` review is at that SHA", "A comment by any other author",
+        "when a maintainer's review at that SHA still has the state `APPROVED`", "A comment by any other author",
+        "A maintainer's **current decision** is their latest review whose state is `APPROVED`, `CHANGES_REQUESTED` or `DISMISSED`",
+        "A dismissal or a newer review replaces an older approval", "A `COMMENTED` review changes no decision",
+        "A **current approval** is a current decision that is `APPROVED`",
         "| `validation running` | The PR has a validation SHA",
-        "| `validation approved, jobs not started` | VALIDATION.md is in the PR and a maintainer's `APPROVED` review is at the head SHA |",
+        "| `validation approved, jobs not started` | VALIDATION.md is in the PR and a current approval is at the head SHA |",
         "| `validation awaiting approval` | VALIDATION.md is in the PR |",
-        "| `exploring` | A maintainer's `APPROVED` review is at any commit |",
+        "| `exploring` | A current approval exists, at any commit |",
         "Your latest review whose commit is the head SHA", "`Verdict: approve`", "`Verdict: changes-requested`",
-        "any other author never counts", "S equals the validation SHA", "git merge-base --is-ancestor",
-        "lists only `studies/<slug>/RESULTS.md`, `studies/<slug>/NOTEBOOK.md` and `FINDINGS.md`",
-        "`git diff --numstat <S> <head> -- studies/<slug>/NOTEBOOK.md` shows 0 deleted lines",
-        "`Freeze: none (exploration only)`: VALIDATION.md is not in the PR, and a maintainer's `APPROVED` review is at some commit",
+        "any other author never counts", "S equals the validation SHA", "checks that S is an ancestor of the head",
+        "- A current approval exists.", "research-review's freeze command",
+        "`git diff --no-renames --name-status <S> <head>` shows only `A` or `M` for `studies/<slug>/RESULTS.md`, `studies/<slug>/NOTEBOOK.md` and `FINDINGS.md`",
+        "`git diff --numstat` shows 0 deleted lines in NOTEBOOK.md and FINDINGS.md", "`git diff --summary` shows no `mode change`",
+        "`Freeze: none (exploration only)`: VALIDATION.md is not in the PR.",
         "`Freeze: void at <S>` or `Freeze: not approved` never counts",
-        "| `changes requested` | A maintainer's latest review, counting only `APPROVED` and `CHANGES_REQUESTED`, is `CHANGES_REQUESTED` |",
+        "| `changes requested` | A maintainer's current decision is `CHANGES_REQUESTED` |",
         "no new job starts until that maintainer approves again or the review is dismissed, and name the maintainer",
         "never moves the freeze", "`isResolved: false`",
         "the first line and the `Budget:` line of your own latest comment that starts with `**T<n>**`",
@@ -184,23 +188,40 @@ def test_the_stage_rules_state_each_condition_of_the_contract():
         assert token in decisions, token
 
 
-ME, PI, BOB = "example-lab", "example-pi", "example-collaborator"
-MAINTAINERS = {PI}
+ME, PI, CAROL, BOB = "example-lab", "example-pi", "example-co-pi", "example-collaborator"
+MAINTAINERS = {PI, CAROL}
 AFTER_FREEZE = {"studies/s/RESULTS.md", "studies/s/NOTEBOOK.md", "FINDINGS.md"}
 
 
-def _approved_by_maintainer(pr: dict, sha: str | None = None) -> bool:
-    """A maintainer's APPROVED review at ``sha``, or at any commit when ``sha`` is None."""
-    return any(
-        r["author"] in MAINTAINERS and r["state"] == "APPROVED" and sha in (None, r["commit"]) for r in pr["reviews"]
-    )
+def _current_decisions(pr: dict) -> dict[str, dict]:
+    """Each maintainer's latest APPROVED, CHANGES_REQUESTED or DISMISSED review, as run_job counts it."""
+    latest: dict[str, dict] = {}
+    for r in pr["reviews"]:  # GitHub lists reviews oldest first
+        if r["author"] in MAINTAINERS and r["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            latest[r["author"]] = r
+    return latest
+
+
+def _current_approval(pr: dict, sha: str | None = None) -> bool:
+    """A current approval at ``sha``, or at any commit when ``sha`` is None."""
+    return any(r["state"] == "APPROVED" and sha in (None, r["commit"]) for r in _current_decisions(pr).values())
 
 
 def _validation_sha(pr: dict) -> str | None:
-    """Step 3's validation SHA: the agent's own latest Validation jobs comment, at a maintainer-approved SHA."""
+    """Step 3's validation SHA: the agent's own latest Validation jobs comment, at a SHA a maintainer review still approves."""
     own = [c for c in pr["comments"] if c["author"] == ME and c["body"].startswith("**Validation jobs**")]
     sha = own[-1]["body"].split()[-1] if own else None
-    return sha if sha and _approved_by_maintainer(pr, sha) else None
+    approved = any(r["author"] in MAINTAINERS and r["state"] == "APPROVED" and r["commit"] == sha for r in pr["reviews"])
+    return sha if sha and approved else None
+
+
+def _freeze_holds(pr: dict, s: str) -> bool:
+    """research-review's freeze command: an ancestor, only A or M on the three paths, no lost line, no mode change."""
+    changes = [line.split(" ", 1) for line in pr["changed_since"][s]]
+    return (
+        s in pr["ancestors"] and all(status in ("A", "M") and path in AFTER_FREEZE for status, path in changes)
+        and s not in pr["lost_lines"] and s not in pr["mode_changed"]
+    )
 
 
 def _validation(pr: dict) -> bool:
@@ -216,22 +237,14 @@ def _ready(pr: dict) -> bool:
     approved = re.search(r"^Freeze: approved at ([0-9a-f]+)$", body, re.MULTILINE)
     if approved:
         s = approved.group(1)
-        frozen = (
-            s == _validation_sha(pr) and s in pr["ancestors"] and set(pr["changed_since"][s]) <= AFTER_FREEZE
-            and pr["notebook_deleted"].get(s, 0) == 0
-        )
+        frozen = s == _validation_sha(pr) and _freeze_holds(pr, s)
     else:  # a void or not-approved freeze line never counts
-        frozen = bool(re.search(r"^Freeze: none \(exploration only\)$", body, re.MULTILINE))
-        frozen = frozen and not _validation(pr) and _approved_by_maintainer(pr)
-    return frozen and not pr["unresolved"]
+        frozen = bool(re.search(r"^Freeze: none \(exploration only\)$", body, re.MULTILINE)) and not _validation(pr)
+    return frozen and _current_approval(pr) and not pr["unresolved"]
 
 
 def _changes_requested(pr: dict) -> bool:
-    latest = {}
-    for r in pr["reviews"]:
-        if r["author"] in MAINTAINERS and r["state"] in ("APPROVED", "CHANGES_REQUESTED"):
-            latest[r["author"]] = r["state"]
-    return "CHANGES_REQUESTED" in latest.values()
+    return any(r["state"] == "CHANGES_REQUESTED" for r in _current_decisions(pr).values())
 
 
 def _stage(pr: dict) -> str:
@@ -240,9 +253,9 @@ def _stage(pr: dict) -> str:
         "ready to merge": _ready,
         "results under review": lambda p: "studies/s/RESULTS.md" in p["files"],
         "validation running": lambda p: _validation_sha(p) is not None,
-        "validation approved, jobs not started": lambda p: _validation(p) and _approved_by_maintainer(p, p["head"]),
+        "validation approved, jobs not started": lambda p: _validation(p) and _current_approval(p, p["head"]),
         "validation awaiting approval": _validation,
-        "exploring": _approved_by_maintainer,
+        "exploring": _current_approval,
         "awaiting approval": lambda p: True,
     }
     assert list(when) == STAGES  # the first matching row wins, in the skill's order
@@ -263,7 +276,8 @@ VALIDATED = ["studies/s/STUDY.md", "studies/s/NOTEBOOK.md", "studies/s/VALIDATIO
 def _pr(**change) -> dict:
     pr = {
         "head": "bbb", "ancestors": {"aaa", "bbb"}, "files": VALIDATED, "unresolved": False, "comments": [JOBS],
-        "changed_since": {"aaa": sorted(AFTER_FREEZE), "bbb": []}, "notebook_deleted": {}, "reviews": [PI_AT_AAA, OWN],
+        "changed_since": {"aaa": [f"M {p}" for p in sorted(AFTER_FREEZE)], "bbb": []}, "lost_lines": set(),
+        "mode_changed": set(), "reviews": [PI_AT_AAA, OWN],
     }
     pr.update(change)
     return pr
@@ -296,17 +310,23 @@ VALIDATION_PLAN = {"files": VALIDATED[:3], "comments": []}
         # A validated study cannot claim the exploration form.
         ({"reviews": [PI_AT_AAA, {**OWN, "body": "Verdict: approve\nFreeze: none (exploration only)"}]}, "results under review"),
         ({"comments": [{**JOBS, "author": BOB}]}, "results under review"),  # a foreign Validation jobs comment
-        ({"changed_since": {"aaa": [*AFTER_FREEZE, "studies/s/analyze.py"]}}, "results under review"),
+        ({"changed_since": {"aaa": ["M studies/s/RESULTS.md", "M studies/s/analyze.py"]}}, "results under review"),
         ({"unresolved": True}, "results under review"),
-        # A void freeze never counts: the agent's own review says so, or a NOTEBOOK.md line went away.
+        # A void freeze never counts: the agent's own review says so, or the freeze command finds a forbidden change.
         ({"reviews": [PI_AT_AAA, {**OWN, "body": "Verdict: approve\nFreeze: void at aaa"}]}, "results under review"),
-        ({"notebook_deleted": {"aaa": 1}}, "results under review"),
-        ({"changed_since": {"aaa": [*AFTER_FREEZE, "studies/s/VALIDATION.md"]}}, "results under review"),  # deleted
+        ({"lost_lines": {"aaa"}}, "results under review"),  # a NOTEBOOK.md or FINDINGS.md line went away
+        ({"mode_changed": {"aaa"}}, "results under review"),
+        ({"changed_since": {"aaa": ["M studies/s/RESULTS.md", "D studies/s/VALIDATION.md"]}}, "results under review"),
+        ({"changed_since": {"aaa": ["M studies/s/RESULTS.md", "D FINDINGS.md"]}}, "results under review"),
+        ({"changed_since": {"aaa": ["A studies/s/RESULTS.md", "D studies/s/NOTEBOOK.md"]}}, "results under review"),
         # A maintainer's latest decision requests changes. A later comment-only review does not clear it.
         ({"reviews": [PI_AT_AAA, OWN, _review(PI, "CHANGES_REQUESTED", "bbb"), _review(PI, "COMMENTED", "bbb")]}, "changes requested"),
-        # Approving again clears it, and so does a dismissal (GitHub sets the state to DISMISSED).
+        # Approving again clears it.
         ({"reviews": [PI_AT_AAA, _review(PI, "CHANGES_REQUESTED", "bbb"), _review(PI, "APPROVED", "bbb"), OWN]}, "ready to merge"),
-        ({"reviews": [PI_AT_AAA, _review(PI, "DISMISSED", "bbb"), OWN]}, "ready to merge"),
+        # A dismissal (GitHub sets the dismissed review's state to DISMISSED) clears the change request, but it
+        # is the PI's latest decision too, so no current approval is left and the study cannot be ready to merge.
+        ({"reviews": [PI_AT_AAA, _review(PI, "DISMISSED", "bbb"), OWN]}, "results under review"),
+        ({"reviews": [PI_AT_AAA, _review(PI, "DISMISSED", "bbb"), _review(CAROL, "APPROVED", "bbb"), OWN]}, "ready to merge"),
         # Exploration only: no VALIDATION.md, the PI approved the study at some commit.
         (EXPLORE, "ready to merge"),
         ({**EXPLORE, "reviews": [_review(BOB, "APPROVED", "s0"), OWN_EXPLORE]}, "awaiting approval"),  # a foreign approval
@@ -318,11 +338,21 @@ VALIDATION_PLAN = {"files": VALIDATED[:3], "comments": []}
         ({**PLAN, "reviews": [_review(PI, "CHANGES_REQUESTED", "aaa")]}, "changes requested"),
         ({**PLAN, "reviews": [_review(BOB, "CHANGES_REQUESTED", "aaa")]}, "awaiting approval"),  # not a maintainer
         ({**EXPLORE, "unresolved": True}, "exploring"),
+        # APPROVED then DISMISSED: the dismissal replaces the approval, as in run_job.
+        ({**PLAN, "reviews": [_review(PI, "DISMISSED", "s0")]}, "awaiting approval"),  # the approval itself dismissed
+        ({**PLAN, "reviews": [PI_AT_S0, _review(PI, "DISMISSED", "s1")]}, "awaiting approval"),
+        ({**PLAN, "reviews": [PI_AT_S0, _review(PI, "DISMISSED", "s1"), _review(PI, "COMMENTED", "s1")]}, "awaiting approval"),
+        ({**PLAN, "reviews": [PI_AT_S0, _review(PI, "DISMISSED", "s1"), _review(PI, "APPROVED", "s2")]}, "exploring"),
+        ({**PLAN, "reviews": [PI_AT_S0, _review(PI, "DISMISSED", "s1"), _review(CAROL, "APPROVED", "s1")]}, "exploring"),
+        ({**EXPLORE, "reviews": [PI_AT_S0, _review(PI, "DISMISSED", "s1"), OWN_EXPLORE]}, "awaiting approval"),
         # Validation stages.
         ({**VALIDATION_PLAN, "head": "aaa", "comments": [JOBS], "reviews": [PI_AT_AAA]}, "validation running"),
         ({**VALIDATION_PLAN, "head": "aaa", "comments": [{**JOBS, "author": BOB}], "reviews": [PI_AT_AAA]}, "validation approved, jobs not started"),
         ({**VALIDATION_PLAN, "head": "aaa", "reviews": [PI_AT_AAA]}, "validation approved, jobs not started"),
         ({**VALIDATION_PLAN, "head": "aaa", "reviews": [_review(BOB, "APPROVED", "aaa")]}, "validation awaiting approval"),
+        # A head approval followed by a dismissal, or by a newer review at another commit, is not current at the head.
+        ({**VALIDATION_PLAN, "head": "aaa", "reviews": [PI_AT_AAA, _review(PI, "DISMISSED", "aaa")]}, "validation awaiting approval"),
+        ({**VALIDATION_PLAN, "head": "aaa", "reviews": [PI_AT_AAA, PI_AT_S0]}, "validation awaiting approval"),
         # The PI approved the study at s0, not the head that holds VALIDATION.md.
         ({**VALIDATION_PLAN, "head": "aaa", "reviews": [PI_AT_S0]}, "validation awaiting approval"),
         ({**VALIDATION_PLAN, "head": "aaa", "comments": [JOBS], "reviews": [PI_AT_S0]}, "validation awaiting approval"),

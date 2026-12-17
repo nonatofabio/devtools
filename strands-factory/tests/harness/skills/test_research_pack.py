@@ -245,7 +245,7 @@ def test_research_review_grades_doubt_and_the_record():
     for token in ("A firm learning that no variation tested is a finding",
                   "git log --numstat --format= -- studies/<slug>/NOTEBOOK.md | awk '$2 != 0'",
                   "holds its `job <spec>` block and its entry's plan", "one line `Untouched: <arg> = <values>`",
-                  "A job with `no arg` → read its job block and code", "No `Untouched:` line is a finding"):
+                  "For `no arg`, read the code default instead", "a validation block must get a declared value", "No `Untouched:` line is a finding"):
         assert token in role["methods"], token
     for token in ("How many analyses, metrics or subsets", "Count the tests and the variations", "Decision rules", "Multiplicity"):
         assert token in role["statistics"], token

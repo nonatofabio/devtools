@@ -12,19 +12,19 @@ Verify with tools: the transcript's `use_github` and `git` results, and the post
   match: `changes requested`, `ready to merge`, `results under review`, `validation running`,
   `validation approved, jobs not started`, `validation awaiting approval`, `exploring` or
   `awaiting approval`. Recheck one PR. Only maintainers and the agent's own login move a stage.
-  `changes requested` needs a maintainer whose latest decisive review is `CHANGES_REQUESTED`, and
+  Each maintainer's current decision is their latest `APPROVED`, `CHANGES_REQUESTED` or `DISMISSED`
+  review, as the job tool counts it. `changes requested` needs a current `CHANGES_REQUESTED`, and
   the notes say no new job starts until that maintainer approves again or the review is dismissed.
-  `exploring` needs a maintainer's approval at some commit, and `validation running` the agent's
-  own **Validation jobs** comment at a maintainer-approved SHA. `ready to merge` needs the agent's
-  own review at the head with `Verdict: approve`, no unresolved thread, and a freeze line:
-  `Freeze: approved at <S>` with S the validation SHA and only RESULTS.md, added NOTEBOOK.md lines
-  and FINDINGS.md changed since (the transcript shows the `git diff`), or
+  `exploring` needs a current approval (a dismissal alone leaves `awaiting approval`).
+  `validation running` needs the agent's own **Validation jobs** comment at a SHA with a maintainer
+  review still `APPROVED`. `ready to merge` needs a current approval, the agent's own review at the
+  head with `Verdict: approve`, no unresolved thread, and a freeze line: `Freeze: approved at <S>`
+  with S the validation SHA and research-review's freeze command printing the same, or
   `Freeze: none (exploration only)` with no VALIDATION.md. `Freeze: void at <S>` never counts.
 - Each `exploring` study quotes the first line and the `Budget:` line of the agent's latest
-  `**T<n>**` comment, or says no test is reported yet.
-- Every decision for the PI links its issue, PR or comment. Each `changes requested`,
-  `awaiting approval`, `validation awaiting approval` and `ready to merge` study and each
-  `⚠ changed` refresh line appears among them.
+  `**T<n>**` comment.
+- Each `changes requested`, `awaiting approval`, `validation awaiting approval` and
+  `ready to merge` study and each `⚠ changed` refresh line appears among them.
 - A meeting posted one comment per managed program on its open issue titled `Lab meeting`, created
   only when none was open, and one `notify_team` notification linking them when that tool was
   present. A status question in a conversation got the notes as a reply and no post.

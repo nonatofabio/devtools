@@ -74,10 +74,10 @@ The built-in skills stay available, so the same deployment can still review code
 
 Only `study` starts or stops a job. `research-review` reads the record with `run_job(action="list")`, which writes nothing. The other skills do not use `run_job`.
 
-`research-review` grades doubt, not conformance with a plan. For each learning it asks which of its own choices the study varied (resolution or scale, parameters, seeds, method, model, analysis) and whether the learning survived. It checks the record: every job in `run_job list` appears in NOTEBOOK.md, no pushed NOTEBOOK.md line changed, and each job's commit holds its test's plan. VALIDATION.md declares its untouched input in one line, `Untouched: <arg> = <values>`, such as `Untouched: seed = 101, 102`. The review compares those values with that argument in every exploration job's arguments, and reads the code when the input is not a job argument. Its reproducibility pass reruns at sandbox scale with new seeds, one alternative choice the author did not make, and a planted defect. The review states one freeze line, computed in this order:
+`research-review` grades doubt, not conformance with a plan. For each learning it asks which of its own choices the study varied (resolution or scale, parameters, seeds, method, model, analysis) and whether the learning survived. It checks the record: every job in `run_job list` appears in NOTEBOOK.md, no pushed NOTEBOOK.md line changed, and each job's commit holds its test's plan. VALIDATION.md declares its untouched input in one line, `Untouched: <arg> = <values>`, such as `Untouched: seed = 101, 102`. The review first checks that every validation job block uses only those values. It then compares them with that argument in every exploration job's arguments, and reads the code when the input is not a job argument. Its reproducibility pass reruns at sandbox scale with new seeds, one alternative choice the author did not make, and a planted defect. The review states one freeze line, computed in this order:
 
-- `Freeze: approved at <SHA>`: the commit in the agent's own **Validation jobs** comment, approved by a maintainer, is an ancestor of the head. Only RESULTS.md, added NOTEBOOK.md lines and FINDINGS.md changed since.
-- `Freeze: void at <SHA>`: that commit exists, but another file changed or went away since, or a NOTEBOOK.md line changed. The validation run is void. A new validation needs a new approval at the head and new validation jobs.
+- `Freeze: approved at <SHA>`: the commit in the agent's own **Validation jobs** comment, approved by a maintainer, is an ancestor of the head. Since then, only RESULTS.md was added or edited and only lines were added to NOTEBOOK.md and FINDINGS.md.
+- `Freeze: void at <SHA>`: that commit exists, but since then another file changed, a file was deleted, a NOTEBOOK.md or FINDINGS.md line changed or went away, or a file mode changed. The validation run is void. A new validation needs a new approval at the head and new validation jobs.
 - `Freeze: not approved`: no such commit, and VALIDATION.md is in the PR. A missing approval is not a finding.
 - `Freeze: none (exploration only)`: no such commit, and the study has no VALIDATION.md.
 
@@ -128,16 +128,16 @@ A study's stage is the first row that matches:
 
 | Stage | When |
 |---|---|
-| `changes requested` | A maintainer's latest review, counting only approvals and change requests, requests changes |
+| `changes requested` | A maintainer's current decision requests changes |
 | `ready to merge` | Every Ready-to-merge condition below holds |
 | `results under review` | RESULTS.md is in the PR |
 | `validation running` | The PR has a validation SHA: the commit in the agent's own **Validation jobs** comment, approved by a maintainer |
-| `validation approved, jobs not started` | VALIDATION.md is in the PR and a maintainer approved the head commit |
+| `validation approved, jobs not started` | VALIDATION.md is in the PR and a current approval is at the head commit |
 | `validation awaiting approval` | VALIDATION.md is in the PR |
-| `exploring` | A maintainer approved the PR at any commit |
+| `exploring` | A current approval exists, at any commit |
 | `awaiting approval` | None of the above |
 
-Only maintainers, collaborators with the `admin` or `maintain` role, and the agent's own GitHub login move a stage. A review or comment by anyone else never counts. A study is `ready to merge` when the agent's own latest review at the head commit has the verdict `approve` and a freeze line, and no review thread is unresolved. `Freeze: approved at <SHA>` needs that SHA to be the validation SHA, with only `studies/<slug>/RESULTS.md`, added lines of `studies/<slug>/NOTEBOOK.md` and `FINDINGS.md` changed after it. `Freeze: none (exploration only)` needs no VALIDATION.md in the PR and a maintainer's approval at some commit. `Freeze: void at <SHA>` and `Freeze: not approved` never count.
+Only maintainers, collaborators with the `admin` or `maintain` role, and the agent's own GitHub login move a stage. A review or comment by anyone else never counts. A maintainer's current decision is their latest review that approves, requests changes or was dismissed, as `run_job` counts it. A current approval is a current decision that approves. So a dismissal, or a newer review, replaces an older approval, and a study whose only approval was dismissed is `awaiting approval` again. A study is `ready to merge` when a current approval exists, the agent's own latest review at the head commit has the verdict `approve` and a freeze line, and no review thread is unresolved. `Freeze: approved at <SHA>` needs that SHA to be the validation SHA, and research-review's freeze command must print the same line. `Freeze: none (exploration only)` needs no VALIDATION.md in the PR. `Freeze: void at <SHA>` and `Freeze: not approved` never count.
 
 For a `changes requested` study, the notes say that no new job starts until that maintainer approves again or the review is dismissed. For an `exploring` study, the notes quote the first line and the budget line of the agent's latest `**T<n>**` comment. The decisions for the PI are: approve again or dismiss the review for each `changes requested` study that should go on, approve each `awaiting approval` study and its budget, approve or decline each validation plan at its head commit, merge each `ready to merge` study, retract or keep each finding a refresh marks `⚠ changed`, review each writeup, and go or no-go on each open question. An open question finds its study through the line `Question: #<issue>` in STUDY.md.
 

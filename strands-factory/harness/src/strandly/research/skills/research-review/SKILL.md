@@ -38,16 +38,19 @@ leaves the lab goes through validation, and only there does a frozen plan apply.
      other than you whose `/repos/<owner>/<repo>/collaborators/<login>/permission` role is `admin`
      or `maintain`) approved that SHA. Otherwise there is none. A later approval never moves it.
    - **The freeze line.** This prints it. With a validation SHA S, the freeze holds only when S
-     is an ancestor of the head, the only paths changed since are `studies/<slug>/RESULTS.md`,
-     `studies/<slug>/NOTEBOOK.md` and `FINDINGS.md`, and NOTEBOOK.md lost no line. Any other
-     change, a deletion included, voids it.
+     is an ancestor of the head and every change since S adds or edits
+     `studies/<slug>/RESULTS.md`, or adds lines to `studies/<slug>/NOTEBOOK.md` or `FINDINGS.md`.
+     Any other change voids it: another path, a deleted file, a lost NOTEBOOK.md or FINDINGS.md
+     line, or a file mode change.
 
    ```bash
    VAL_SHA="<the validation SHA, or empty>" STUDY="studies/<slug>"
    if [ -n "$VAL_SHA" ]; then
      if git merge-base --is-ancestor "$VAL_SHA" HEAD \
-       && ! git diff --name-only "$VAL_SHA" HEAD | grep -qvxF -e "$STUDY/RESULTS.md" -e "$STUDY/NOTEBOOK.md" -e FINDINGS.md \
-       && git diff --numstat "$VAL_SHA" HEAD -- "$STUDY/NOTEBOOK.md" | awk '$2 != 0 { exit 1 }'
+       && git diff --no-renames --name-status "$VAL_SHA" HEAD | awk -v s="$STUDY" \
+         '!($1 ~ /^[AM]$/ && ($2 == s "/RESULTS.md" || $2 == s "/NOTEBOOK.md" || $2 == "FINDINGS.md")) { exit 1 }' \
+       && git diff --numstat "$VAL_SHA" HEAD -- "$STUDY/NOTEBOOK.md" FINDINGS.md | awk '$2 != "0" { exit 1 }' \
+       && ! git diff --summary "$VAL_SHA" HEAD | grep -q "mode change"
      then echo "Freeze: approved at $VAL_SHA"
      else echo "Freeze: void at $VAL_SHA"; fi
    elif [ -f "$STUDY/VALIDATION.md" ]; then echo "Freeze: not approved"

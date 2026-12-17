@@ -51,6 +51,12 @@ def test_the_review_freeze_lines_are_the_ones_study_and_lab_meeting_use():
     command = next(b for b in re.findall(r"```bash\n(.*?)```", (SKILLS / "research-review/SKILL.md").read_text(), re.DOTALL))
     assert all(name in command for name in after)
     assert "`studies/<slug>/RESULTS.md`, `studies/<slug>/NOTEBOOK.md` and `FINDINGS.md`" in MEETING
+    # lab-meeting runs research-review's freeze command, and names the checks that command makes.
+    assert "research-review's freeze command (`skills/research-review/SKILL.md`, step 1)" in MEETING
+    for check in ("git merge-base --is-ancestor", "--no-renames --name-status", "--numstat", "--summary", "mode change"):
+        assert check in command, check
+    for check in ("--no-renames --name-status", "`git diff --numstat`", "`git diff --summary`", "`mode change`"):
+        assert check in MEETING, check
 
 
 def test_the_stage_names_appear_in_the_docs():
@@ -113,7 +119,7 @@ def test_the_review_command_prints_each_freeze_line(tmp_path):
             else:
                 path.write_text(text)
         _git(tmp_path, "add", "-A")
-        _git(tmp_path, "commit", "-qm", "change")
+        _git(tmp_path, "commit", "-qm", "change", "--allow-empty")
         return _git(tmp_path, "rev-parse", "HEAD").strip()
 
     def freeze(validation_sha: str) -> str:
@@ -121,26 +127,39 @@ def test_the_review_command_prints_each_freeze_line(tmp_path):
         return subprocess.run(["sh", "-c", script], cwd=tmp_path, capture_output=True, text=True).stdout.strip()
 
     notebook = "# Notebook\n\n## T1: first\n- Hypothesis: x\n"
-    commit({study / "STUDY.md": "card\n", study / "NOTEBOOK.md": notebook, study / "run.py": "print(1)\n"})
+    findings = "| ID | Finding |\n|---|---|\n| F1 | old row |\n"
+    commit({study / "STUDY.md": "card\n", study / "NOTEBOOK.md": notebook, study / "run.py": "print(1)\n",
+            tmp_path / "FINDINGS.md": findings})
     assert freeze("") == "Freeze: none (exploration only)"
     v = commit({study / "VALIDATION.md": "plan\n", study / "analyze.py": "print(2)\n"})
     assert freeze("") == "Freeze: not approved"  # a proposed validation plan
     assert freeze(v) == f"Freeze: approved at {v}"
-    r = commit({study / "RESULTS.md": "results\n", study / "NOTEBOOK.md": notebook + "Jobs: x\n", tmp_path / "FINDINGS.md": "rows\n"})
-    assert freeze(v) == f"Freeze: approved at {v}"  # results, added notebook lines and rows after the freeze
-    assert freeze("f" * 40) == "Freeze: void at " + "f" * 40  # a commit outside the PR
-    # Deleting VALIDATION.md after the validation SHA voids the freeze. It never reads as exploration only.
-    deleted = commit({study / "VALIDATION.md": None})
-    assert freeze(v) == f"Freeze: void at {v}"
-    _git(tmp_path, "revert", "--no-edit", deleted)
+    # The allowed case: RESULTS.md added and edited, lines added to NOTEBOOK.md and FINDINGS.md.
+    commit({study / "RESULTS.md": "results\n", study / "NOTEBOOK.md": notebook + "Jobs: x\n",
+            tmp_path / "FINDINGS.md": findings + "| F2 | new row |\n"})
+    commit({study / "RESULTS.md": "results, edited\n"})
     assert freeze(v) == f"Freeze: approved at {v}"
-    # A changed NOTEBOOK.md line, including one that starts with "-", voids it.
-    changed_line = commit({study / "NOTEBOOK.md": notebook.replace("- Hypothesis: x", "- Hypothesis: y") + "Jobs: x\n"})
-    assert freeze(v) == f"Freeze: void at {v}"
-    _git(tmp_path, "revert", "--no-edit", changed_line)
-    commit({study / "analyze.py": "print(3)\n"})
-    assert freeze(v) == f"Freeze: void at {v}"  # an analysis change after the validation jobs
-    assert r != v
+    assert freeze("f" * 40) == "Freeze: void at " + "f" * 40  # a commit outside the PR
+
+    def voids(files: dict[Path, str | None], mode: Path | None = None) -> str:
+        """Commit one forbidden change, read the freeze line, then revert the change."""
+        if mode is not None:
+            mode.chmod(0o755)
+        bad = commit(files)
+        line = freeze(v)
+        _git(tmp_path, "revert", "--no-edit", bad)
+        assert freeze(v) == f"Freeze: approved at {v}"
+        return line
+
+    void = f"Freeze: void at {v}"
+    assert voids({study / "VALIDATION.md": None}) == void  # never reads as exploration only
+    assert voids({tmp_path / "FINDINGS.md": None}) == void  # a deleted FINDINGS.md
+    assert voids({study / "NOTEBOOK.md": None}) == void  # a deleted NOTEBOOK.md
+    assert voids({tmp_path / "FINDINGS.md": findings.replace("| F1 | old row |\n", "") + "| F2 | new row |\n"}) == void
+    assert voids({study / "NOTEBOOK.md": notebook.replace("- Hypothesis: x", "- Hypothesis: y") + "Jobs: x\n"}) == void
+    assert voids({}, mode=study / "NOTEBOOK.md") == void  # a mode-only change: numstat shows 0 0
+    assert voids({study / "analyze.py": "print(3)\n"}) == void  # an analysis change after the validation jobs
+    assert voids({study / "notes.md": "new\n"}) == void  # any other new path
 
 
 RECORD = {
@@ -154,32 +173,47 @@ RECORD = {
 }
 
 
+HELDOUT = {"seed": 101, "data": "heldout-v2", "model": "large", "n": 300}
+
+
 @pytest.mark.parametrize(
-    ("untouched", "printed"),
+    ("untouched", "blocks", "printed"),
     [
-        (("seed", "101, 102"), []),  # new seeds
-        (("seed", "3, 101"), ["t2 3"]),  # a seed inside a list of seeds
-        (("data", "heldout-v2"), ["t3 no arg"]),  # held-out data, one job takes its data from the code
-        (("data", "train-v1"), ["t1-s1 train-v1", "t2 train-v1", "t3 no arg"]),
-        (("model", "large"), ["t3 no arg"]),  # another model, while seeds and data may stay equal
-        (("model", "small"), ["t1-s1 small", "t2 small", "t3 no arg"]),
-        (("n", "300"), ["t3 no arg"]),  # another operating point
-        (("n", "30, 300"), ["t1-s1 30", "t3 no arg"]),
+        (("seed", "101, 102"), [HELDOUT], []),  # new seeds
+        (("seed", "101, 102"), [{**HELDOUT, "seed": [101, 102]}], []),
+        (("seed", "3, 101"), [HELDOUT], ["t2 3"]),  # a seed inside a list of seeds
+        (("data", "heldout-v2"), [HELDOUT], ["t3 no arg"]),  # held-out data, one job takes its data from the code
+        (("data", "train-v1"), [{**HELDOUT, "data": "train-v1"}], ["t1-s1 train-v1", "t2 train-v1", "t3 no arg"]),
+        (("model", "large"), [HELDOUT], ["t3 no arg"]),  # another model, while seeds and data may stay equal
+        (("model", "small"), [{**HELDOUT, "model": "small"}], ["t1-s1 small", "t2 small", "t3 no arg"]),
+        (("n", "300"), [HELDOUT], ["t3 no arg"]),  # another operating point
+        (("n", "30, 300"), [HELDOUT], ["t1-s1 30", "t3 no arg"]),
+        # The declaration does not match the validation: declared seed 101, but validation and T1 both use seed 1.
+        (("seed", "101"), [{**HELDOUT, "seed": 1}], ["validation validate 1"]),
+        (("seed", "101"), [HELDOUT, {**HELDOUT, "seed": 102}], ["validation validate-2 102"]),  # a second block
+        (("seed", "101"), [{"data": "heldout-v2"}], ["validation validate no arg"]),  # read the code default
+        (("seed", "101"), [], ["no validation block"]),
     ],
 )
-def test_the_methods_pass_checks_the_declared_untouched_input_against_every_exploration_job(tmp_path, untouched, printed):
+def test_the_methods_pass_binds_the_declared_untouched_input_to_validation_and_exploration(tmp_path, untouched, blocks, printed):
     methods = (SKILLS / "research-review/assets/roles/methods.md").read_text()
-    (script,) = re.findall(r"```python\n(.*?)```", methods, re.DOTALL)
-    script = "\n".join(line.removeprefix("   ") for line in script.splitlines())
-    (tmp_path / "untouched.py").write_text(script)
-    (tmp_path / "record.json").write_text(json.dumps(RECORD))
+    (script,) = [body for _, body in re.findall(r"^( *)```python\n(.*?)^\1```", methods, re.M | re.S)]
+    (tmp_path / "untouched.py").write_text(textwrap.dedent(script))
+    record = {**RECORD, "jobs": [*RECORD["jobs"][:3], {"job": "t1-s1-x", "phase": "validate", "args": {"seed": 1}}]}
+    (tmp_path / "record.json").write_text(json.dumps(record))
     arg, values = untouched
+    specs = ["validate" if i == 1 else f"validate-{i}" for i in range(1, len(blocks) + 1)]
+    body = "".join(
+        f"```job {spec}\n{json.dumps({'entrypoint': 'run.py', 'args': args})}\n```\n" for spec, args in zip(specs, blocks, strict=True)
+    )
+    (tmp_path / "VALIDATION.md").write_text(f"# Validation: demo\n\nUntouched: {arg} = {values}\n\n{body}")
     out = subprocess.run(
-        [sys.executable, "untouched.py", arg, values, "record.json"], cwd=tmp_path, capture_output=True, text=True, check=True
+        [sys.executable, "untouched.py", arg, values, "record.json", "VALIDATION.md"],
+        cwd=tmp_path, capture_output=True, text=True, check=True,
     ).stdout
-    assert out.splitlines() == printed  # the validate job's own values never count
+    assert out.splitlines() == printed  # a validate job in the record is never an exploration job
     flat = " ".join(methods.split())
-    assert "`python3 untouched.py <arg> \"<values>\" <record file>`" in flat
+    assert '`python3 untouched.py <arg> "<values>" <record file> studies/<slug>/VALIDATION.md`' in flat
     assert all(f"`{axis} = " in flat for axis in ("seed", "data", "model", "n"))
 
 
@@ -216,7 +250,8 @@ def test_the_pin_lines_baseline_refresh_hands_over_are_the_lines_the_study_scrip
     assert run.returncode == 0, run.stderr
     notebook = (refresh / "NOTEBOOK.md").read_text()
     assert "## R1: rerun of T1" in notebook and "```job r1\n" in notebook
-    assert f'"{artifact}": "{new}"' in notebook and old not in notebook
+    (r1,) = re.findall(r"^```job r1\n(.*?)^```", notebook, re.M | re.S)
+    assert json.loads(r1)["args"] == {"seed": 1, artifact: new}  # the pin moved inside the copied block
 
 
 def test_the_untouched_line_the_methods_pass_reads_is_the_line_the_template_and_study_write():

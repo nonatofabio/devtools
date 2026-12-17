@@ -37,21 +37,28 @@ Use `use_github` and a clone of the default branch (`git clone --filter=blob:non
    include `studies/` is a study PR, and one that adds a file under `writeups/` is a writeup. A
    maintainer is a collaborator whose `role_name` is `admin` or `maintain` in REST
    `/repos/{owner}/{repo}/collaborators/{login}/permission`. Only maintainers and your own login
-   move a stage: a review or comment by any other author never counts, whatever it says. The
-   **validation SHA** is the commit SHA in your own latest comment that starts with
-   **Validation jobs**, when a maintainer's `APPROVED` review is at that SHA. A comment by any
-   other author, or a SHA no maintainer approved, gives no validation SHA. A study PR's stage is
-   the first row that matches, from the top:
+   move a stage: a review or comment by any other author never counts, whatever it says.
+   - A maintainer's **current decision** is their latest review whose state is `APPROVED`,
+     `CHANGES_REQUESTED` or `DISMISSED`, as the job tool counts it. A dismissal or a newer review
+     replaces an older approval. A `COMMENTED` review changes no decision.
+   - A **current approval** is a current decision that is `APPROVED`. Its commit is that review's
+     commit.
+   - The **validation SHA** is the commit SHA in your own latest comment that starts with
+     **Validation jobs**, when a maintainer's review at that SHA still has the state `APPROVED`.
+     The validation jobs ran under that approval, so a later approval never moves it. A comment
+     by any other author, or a SHA with no such review, gives no validation SHA.
+
+   A study PR's stage is the first row that matches, from the top:
 
    | Stage | When |
    |---|---|
-   | `changes requested` | A maintainer's latest review, counting only `APPROVED` and `CHANGES_REQUESTED`, is `CHANGES_REQUESTED` |
+   | `changes requested` | A maintainer's current decision is `CHANGES_REQUESTED` |
    | `ready to merge` | Every condition under **Ready to merge** holds |
    | `results under review` | RESULTS.md is in the PR |
    | `validation running` | The PR has a validation SHA (the jobs may have ended, with RESULTS.md not written yet) |
-   | `validation approved, jobs not started` | VALIDATION.md is in the PR and a maintainer's `APPROVED` review is at the head SHA |
+   | `validation approved, jobs not started` | VALIDATION.md is in the PR and a current approval is at the head SHA |
    | `validation awaiting approval` | VALIDATION.md is in the PR |
-   | `exploring` | A maintainer's `APPROVED` review is at any commit |
+   | `exploring` | A current approval exists, at any commit |
    | `awaiting approval` | None of the above |
 
    **Ready to merge**, all of these. Fetch the PR head into the clone
@@ -59,13 +66,16 @@ Use `use_github` and a clone of the default branch (`git clone --filter=blob:non
    - Your latest review whose commit is the head SHA has the line `Verdict: approve`, not
      `Verdict: changes-requested`, and one freeze line. A review by any other author never
      counts, whatever it says.
-   - `Freeze: approved at <S>`: S equals the validation SHA, `git merge-base --is-ancestor <S>
-     <head>` succeeds, `git diff --name-only <S> <head>` lists only
-     `studies/<slug>/RESULTS.md`, `studies/<slug>/NOTEBOOK.md` and `FINDINGS.md`, and
-     `git diff --numstat <S> <head> -- studies/<slug>/NOTEBOOK.md` shows 0 deleted lines. A later
-     approval of a results commit never moves the freeze.
-   - `Freeze: none (exploration only)`: VALIDATION.md is not in the PR, and a maintainer's
-     `APPROVED` review is at some commit.
+   - A current approval exists.
+   - `Freeze: approved at <S>`: S equals the validation SHA, and research-review's freeze command
+     (`skills/research-review/SKILL.md`, step 1) prints `Freeze: approved at <S>` with S, run
+     with the PR head checked out (`git checkout --detach FETCH_HEAD`). That command checks that S is an ancestor of the head, that
+     `git diff --no-renames --name-status <S> <head>` shows only `A` or `M` for
+     `studies/<slug>/RESULTS.md`, `studies/<slug>/NOTEBOOK.md` and `FINDINGS.md`, that
+     `git diff --numstat` shows 0 deleted lines in NOTEBOOK.md and FINDINGS.md, and that
+     `git diff --summary` shows no `mode change`. A later approval of a results commit never moves
+     the freeze.
+   - `Freeze: none (exploration only)`: VALIDATION.md is not in the PR.
    - `Freeze: void at <S>` or `Freeze: not approved` never counts.
    - No review thread has `isResolved: false`.
 
