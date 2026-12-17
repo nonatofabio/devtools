@@ -33,24 +33,42 @@ The model's input names a PR, a study directory, a spec name and a phase. Every 
 5. It downloads the repository archive at the head SHA and keeps only the study directory.
 6. It reads the `job <spec>` block from the phase's plan file and checks every field against the caps. The plan file is `NOTEBOOK.md` for `explore` and `VALIDATION.md` for `validate`.
 7. It counts the study's hours in the ledger. If the hours used, the hours reserved and this job's reservation together exceed the budget, it refuses.
-8. Right before the first write, it reads the reviews and the approvers' roles again, then the PR last. The approver and the approval must be the same, and the PR must still be open in the same repository at the same SHA. Otherwise nothing is written. This catches a push, close or review change made before that last PR read. A push after the last read can't be caught: the job then runs the SHA that it read, under the approval that it read.
-9. It writes the job's ledger entry. Then it counts the hours again, with the new entry included. If another start took the rest of the budget in the meantime, it cancels the entry and refuses.
-10. It adds a trusted launcher, `strandly_job.py`, and uploads the archive to the evidence bucket.
-11. It creates the training job and returns the job name, SHA, phase, spec, approver, approval, instance, caps, S3 locations and the budget.
+8. Right before the first write, it reads the reviews and the reviewers' roles again, then the PR last. The approver and the approval must be the same, and the PR must still be open in the same repository at the same SHA. Otherwise nothing is written. See [The race boundary](#the-race-boundary) for what this final read catches.
+9. It writes the job's ledger entry. Then it counts the entries and the hours again, with the new entry included. If another start took the rest of the budget in the meantime, or the PR now has more than 1,000 entries, it cancels the entry and refuses.
+10. It adds a trusted launcher, `strandly_job.py`, and uploads the archive to the evidence bucket with `IfNoneMatch="*"`. So the code a job ran is never replaced. If the archive exists already, the tool cancels the entry and refuses because the job exists.
+11. If more than 10 minutes passed after it wrote the ledger entry, it cancels the entry and refuses.
+12. It creates the training job and returns the job name, SHA, phase, spec, approver, approval, instance, caps, S3 locations and the budget.
 
-If S3 or SageMaker refuses a call after the ledger write, the tool cancels the entry and reports the refusal.
+After the ledger write, these outcomes are possible:
+
+| What happens | The entry | What the tool reports |
+|---|---|---|
+| The second count or the deadline refuses, the code archive exists, or S3 or SageMaker refuses a call | Cancelled | The refusal. The (SHA, spec) pair cannot run again, so push a commit before a new start |
+| `CreateTrainingJob` answers `ResourceInUse` | Kept | That SageMaker already has the job. A retried request whose first attempt created the job gets this answer. Call `status` for the job |
+| A timeout or another error with no answer from AWS | Kept | That the start failed. The job may exist. Call `status` for the job |
+
+The tool's AWS clients use a connect timeout of 10 seconds, a read timeout of 60 seconds and the standard retry mode with 3 attempts. So a `CreateTrainingJob` call, its retries included, ends a few minutes after the tool sends it.
 
 The job name is `<tag>-<sha7>-<spec>`, where `<tag>` is the deployment's `ManagedBy` tag value (`{name}-{environment}`). The name is fixed by the commit and the spec. So each (SHA, spec) pair runs once, and a second start fails because the ledger entry or the job exists. A new test needs a new spec name or a new commit.
 
 `status` and `stop` accept only names that start with `<tag>-`, so the agent can't read or stop another deployment's jobs.
+
+### The race boundary
+
+The final read in step 8 gets the agent's login, then the review list, then each reviewer's role, then the PR. It catches every change that GitHub shows in those answers: a push or close made before the PR read, and a review or role change made before the review or role read. It does not catch these:
+
+- a review, a dismissal or a role change that GitHub records after the tool read the reviews or that role, for example a request for changes posted while the tool reads the PR,
+- a push made after the PR read.
+
+In both cases the job runs the SHA that the tool read, under the approval that it read. A request for changes then stops the next start, not this one. Stop the job with `stop` when it must not run.
 
 ## The approval rule
 
 GitHub lists a PR's reviews oldest first. A reviewer's latest decision is their latest review with the state `APPROVED`, `CHANGES_REQUESTED` or `DISMISSED`. A comment-only review does not change a decision. Only a reviewer with the role `admin` or `maintain`, from `GET /repos/{owner}/{repo}/collaborators/{login}/permission`, counts. The `write` role is not enough. The agent's own GitHub account never counts.
 
 - **Explore.** The most recent maintainer whose latest decision is `APPROVED` authorizes the job, at any commit. That review's commit is the approval, and its author is the approver. A push does not end the approval. A newer approving review by a maintainer replaces it, with the budget at its commit.
-- **Validate.** A maintainer's `APPROVED` review must have a `commit_id` equal to the head SHA. The approval is the head SHA. A push moves the head SHA, so the old approval no longer counts.
-- **Both.** No maintainer may have `CHANGES_REQUESTED` as their latest decision. Such a review stops every start, for both phases, until that maintainer approves again or the review is dismissed. A dismissed approval does not count.
+- **Validate.** A maintainer's latest decision must be `APPROVED`, with a `commit_id` equal to the head SHA. The approval is the head SHA. A push moves the head SHA, so the old approval no longer counts. A head approval that the maintainer's later dismissal or later review replaced does not count either.
+- **Both.** No maintainer may have `CHANGES_REQUESTED` as their latest decision. Such a review stops every start, for both phases, until that maintainer approves again or the review is dismissed. Only a latest decision counts, so a dismissed approval does not count.
 
 GitHub's branch protection setting "Dismiss stale pull request approvals when new commits are pushed" dismisses the study approval at every push. Exploration then stops after each push, because each test pushes its plan before its jobs start. Leave this setting off for a program repository. Validation does not need it: a validation job needs an approval at the exact head commit in any case.
 
@@ -66,17 +84,19 @@ GitHub's branch protection setting "Dismiss stale pull request approvals when ne
 
 `instance_hours` is a number above 0 and at most `STRANDLY_JOB_MAX_STUDY_HOURS`. The tool reads the file through GitHub's contents API at the approved commit, and the file must be at most 256 KB. A budget at a later, unapproved commit has no effect. To raise the budget, change `STUDY.md` and ask a maintainer to approve that commit.
 
-A job's **reservation** is `instance_count` × `max_runtime_minutes` / 60 instance-hours. The tool counts each ledger entry of the study in instance-hours:
+A job's **reservation** is `instance_count` × `max_runtime_minutes` / 60 instance-hours. The tool asks SageMaker about every ledger entry of the study, a cancelled one included, and counts it in instance-hours:
 
-| The entry | Counts as |
+| SageMaker says | Counts as |
 |---|---|
-| Cancelled | 0 |
-| SageMaker says `InProgress` or `Stopping` | Reserved: the reservation |
-| SageMaker says `Completed`, `Failed` or `Stopped` | Used: `BillableTimeInSeconds` × `InstanceCount` / 3600. Without a billable time, `TrainingTimeInSeconds` × `InstanceCount` / 3600. Without either, 0 |
-| SageMaker does not know the job, and the entry is less than 15 minutes old | Reserved: the reservation. The start is still in progress |
-| SageMaker does not know the job, and the entry is older | 0. The start failed before the job existed |
+| `InProgress` or `Stopping` | Reserved: the reservation |
+| `Completed`, `Failed` or `Stopped` | Used: `BillableTimeInSeconds` × `InstanceCount` / 3600. Without a billable time, `TrainingTimeInSeconds` × `InstanceCount` / 3600. Without either, 0 |
+| It does not know the job, and the entry is cancelled | 0 |
+| It does not know the job, and the entry is less than 20 minutes old | Reserved: the reservation. The start can still create the job |
+| It does not know the job, and the entry is 20 minutes old or older | 0. The start can no longer create the job |
 
-A job starts only when used + reserved + its reservation is at most the budget. The refusal gives the numbers.
+So a job that exists always counts by its status, whatever its entry says. A job starts only when used + reserved + its reservation is at most the budget. The refusal gives the numbers.
+
+These rules give a bound. A start creates its job no later than 10 minutes after its ledger write, plus the time of the `CreateTrainingJob` call and its retries, which ends well inside 20 minutes. So an entry stops reserving hours only when its job runs, has ended, or can no longer start. Parallel starts cannot exceed the budget: each start counts after its own write, so it sees every entry written before it. A job's billed time stays within its own reservation, because SageMaker stops the job at `max_runtime_minutes`, apart from the seconds SageMaker takes to stop it.
 
 ## The job ledger
 
@@ -90,7 +110,7 @@ The ledger is the record of every job. Each job has one JSON object at `s3://<bu
 | `created` | The time of the write, in ISO 8601 UTC, for example `2026-12-17T12:00:00Z` |
 | `cancelled` | Only on a cancelled entry: the reason. The tool cancels an entry by overwriting it with the same fields and this one |
 
-A PR can have at most 1,000 entries, one `ListObjectsV2` page. Beyond that, `start` and `list` refuse. A bucket policy denies `s3:PutObject` and `s3:DeleteObject` under `ledger/` to every role but the agent runtime role. The bucket is versioned, so S3 keeps every earlier version of an entry.
+The tool reads every page of `ListObjectsV2`, so `list` always reads every entry. A start is refused when the PR already has 1,000 entries. A start that finds more than 1,000 entries after its own write cancels its entry and refuses. A bucket policy denies `s3:PutObject` under `ledger/` to every role but the agent runtime role. Another statement denies `s3:DeleteObject` and `s3:DeleteObjectVersion` under `code/`, `jobs/` and `ledger/` to every principal. The bucket is versioned, so S3 keeps every earlier version of an entry.
 
 `list` returns every entry of the PR, oldest first, with these fields: `job`, `phase`, `sha`, `spec`, `args`, `instance`, `max_runtime_minutes`, `created`, `status`, `hours` and `output`. `status` is SageMaker's status, `Cancelled` or `NotFound`. `hours` is the count from the table above. `output` is the location of the job's results, when SageMaker reports one. With `study`, `list` also returns `budget` with `instance_hours`, `approval`, `approver`, `used`, `reserved` and `left`, from the latest maintainer approval. When no approval holds, a maintainer requested changes, or the budget block is not valid, `budget` is `null` and `budget_reason` says why.
 
@@ -112,8 +132,9 @@ The tool refuses the request, and starts nothing, when:
 - the archive holds an absolute or `..` path, more than 20,000 entries, or more than 1 GB unpacked (headers included),
 - the study is larger than 20 MB,
 - the PR, its head SHA, the approver or the approval changed between the first check and the first write,
-- the ledger already has an entry for the job, or the PR has more than 1,000 entries,
-- another start took the rest of the budget between the first count and the ledger write.
+- the ledger already has an entry for the job, or the PR has 1,000 entries.
+
+After the ledger write, the tool cancels the entry and refuses when another start took the rest of the budget, the PR has more than 1,000 entries, the code archive exists, or 10 minutes passed. See the table in [What the tool does](#what-the-tool-does).
 
 ## The job block
 
@@ -146,6 +167,8 @@ The training container runs `strandly_job.py`. The launcher runs the entrypoint 
 | Study code | `s3://<bucket>/code/<job-name>/sourcedir.tar.gz` | The agent runtime's tool code |
 | Results | `s3://<bucket>/jobs/<job-name>/output/model.tar.gz` | SageMaker, with the job role |
 | The job ledger | `s3://<bucket>/ledger/<owner>/<repo>/<number>/<job-name>.json` | The agent runtime's tool code |
+
+Numbers in a report come from three sources. Planned inputs, such as seeds, scales, sample sizes, caps, budgets and job `args`, come from the committed job block, `STUDY.md` or `VALIDATION.md`. Empirical results come from a recorded job's output file that the agent downloaded and printed, cited as (`<job>` `<file>`). Accounting values, such as job status, hours and the budget used and left, come from `run_job list`. Numbers from the sandbox are never cited.
 
 The results archive holds everything the job wrote to `$SM_MODEL_DIR`: run files under `runs/`, and the analysis output. An exploration analysis writes `summary.json`, in any JSON form. A validation analysis writes `verdicts.json`:
 
@@ -182,7 +205,7 @@ The stack creates these resources:
 
 | Resource | What it allows |
 |---|---|
-| Evidence bucket `<name>-<env>-research-<account>` | Private: all four Block Public Access settings, TLS only, S3-managed encryption, versioning, bucket-owner object ownership, kept on stack deletion. A bucket policy refuses writes under `jobs/` from any role but the job role. It also refuses writes and deletes under `ledger/` from any role but the agent runtime role |
+| Evidence bucket `<name>-<env>-research-<account>` | Private: all four Block Public Access settings, TLS only, S3-managed encryption, versioning, bucket-owner object ownership, kept on stack deletion. A bucket policy refuses writes under `jobs/` from any role but the job role, and writes under `ledger/` from any role but the agent runtime role. It refuses every deletion of an object or an object version under `code/`, `jobs/` and `ledger/`, from every principal. To delete evidence, an account administrator must first remove that statement |
 | Job role `<name>-<env>-research-job` | Trusted by `sagemaker.amazonaws.com` only for this account's `training-job/<tag>-*` jobs (`aws:SourceAccount` and `aws:SourceArn`). It reads `code/*`, writes `jobs/*`, writes this deployment's streams in `/aws/sagemaker/TrainingJobs`, and pulls the configured image. It has no access to `ledger/*` |
 | Agent runtime grant | `CreateTrainingJob` and `AddTags` on `training-job/<tag>-*`, only with `ManagedBy=<tag>` and the job's tag keys, and `AddTags` only while creating. `DescribeTrainingJob` and `StopTrainingJob` on `training-job/<tag>-*`. `iam:PassRole` on the job role, only to SageMaker. Writes to `code/*`. Reads and writes `ledger/*`, and lists the bucket only under `ledger/` |
 | Sandbox grant | Reads `code/*` and `jobs/*`, and lists the bucket. No writes, and it cannot read ledger entries. The record reaches the model only through `run_job list` |

@@ -4,7 +4,8 @@ On with ``-c research_jobs=true`` and ``-c research_jobs_image=<ECR image URI>``
 may create, read and stop only this deployment's training jobs (``<tag>-*``), only while tagging them,
 and may pass only the job role, only to SageMaker. It writes study code under ``code/``. It alone
 writes the job ledger under ``ledger/``. Only the job role writes results under ``jobs/``. The
-sandbox reads code and results, writes neither, and cannot read ledger entries. The grants attach to
+sandbox reads code and results, writes neither, and cannot read ledger entries. No principal may
+delete an object or an object version under ``code/``, ``jobs/`` or ``ledger/``. The grants attach to
 the agent and sandbox roles by their fixed names, so deploy this stack after both exist.
 See docs/research-jobs.md.
 """
@@ -110,9 +111,19 @@ class ResearchJobsStack(Stack):
                 sid="LedgerOnlyFromTheAgent",
                 effect=iam.Effect.DENY,
                 principals=[iam.AnyPrincipal()],
-                actions=["s3:PutObject", "s3:DeleteObject"],
+                actions=["s3:PutObject"],
                 resources=[ledger],
                 conditions={"ArnNotEquals": {"aws:PrincipalArn": agent_role.role_arn}},
+            )
+        )
+        # Evidence is never deleted, by any principal: the versioned bucket keeps every version.
+        bucket.add_to_resource_policy(
+            iam.PolicyStatement(
+                sid="EvidenceIsNeverDeleted",
+                effect=iam.Effect.DENY,
+                principals=[iam.AnyPrincipal()],
+                actions=["s3:DeleteObject", "s3:DeleteObjectVersion"],
+                resources=[code, results, ledger],
             )
         )
 

@@ -72,19 +72,24 @@ def test_the_evidence_bucket_is_private_and_kept(template: Template) -> None:
 def test_the_bucket_policy_denies_plain_http_and_foreign_result_and_ledger_writes(template: Template) -> None:
     (policy,) = template.find_resources("AWS::S3::BucketPolicy").values()
     statements = policy["Properties"]["PolicyDocument"]["Statement"]
-    # Every "*" principal is a Deny with a condition: nothing here grants public access.
-    assert all(s["Effect"] == "Deny" and s["Condition"] for s in statements)
-    tls = next(s for s in statements if "aws:SecureTransport" in json.dumps(s["Condition"]))
+    # Every "*" principal is a Deny: nothing here grants public access. Only the deletion deny has no condition.
+    assert all(s["Effect"] == "Deny" and (s.get("Condition") or s["Sid"] == "EvidenceIsNeverDeleted") for s in statements)
+    tls = next(s for s in statements if "aws:SecureTransport" in json.dumps(s.get("Condition")))
     assert tls["Condition"] == {"Bool": {"aws:SecureTransport": "false"}} and tls["Action"] == "s3:*"
     results = _by_sid(statements)["ResultsOnlyFromTheJobRole"]
     assert results["Action"] == "s3:PutObject" and results["Principal"] == {"AWS": "*"}
     assert results["Condition"] == {"ArnNotEquals": {"aws:PrincipalArn": {"Fn::GetAtt": [_role_id(template), "Arn"]}}}
     assert json.dumps(results["Resource"]).endswith('"/jobs/*"]]}')
-    # The job ledger: only the agent runtime role writes or deletes an entry.
+    # The job ledger: only the agent runtime role writes an entry.
     ledger = _by_sid(statements)["LedgerOnlyFromTheAgent"]
-    assert ledger["Action"] == ["s3:PutObject", "s3:DeleteObject"] and ledger["Principal"] == {"AWS": "*"}
+    assert ledger["Action"] == "s3:PutObject" and ledger["Principal"] == {"AWS": "*"}
     assert ledger["Condition"] == {"ArnNotEquals": {"aws:PrincipalArn": _AGENT_ROLE_ARN}}
     assert json.dumps(ledger["Resource"]).endswith('"/ledger/*"]]}')
+    # No principal deletes evidence or one of its versions, the agent runtime role included.
+    never = _by_sid(statements)["EvidenceIsNeverDeleted"]
+    assert never["Action"] == ["s3:DeleteObject", "s3:DeleteObjectVersion"] and never["Principal"] == {"AWS": "*"}
+    assert "Condition" not in never
+    assert [json.dumps(r).rsplit('"', 2)[-2] for r in never["Resource"]] == ["/code/*", "/jobs/*", "/ledger/*"]
 
 
 def test_the_job_role_reads_code_writes_results_logs_and_pulls_one_image(template: Template) -> None:
