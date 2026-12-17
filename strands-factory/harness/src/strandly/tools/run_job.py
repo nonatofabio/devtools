@@ -218,10 +218,11 @@ def _reviews(repo: str, number: int, token: str) -> list[Any]:
 
 
 def _authorize(repo: str, number: int, sha: str, token: str, phase: str) -> tuple[str, str]:
-    """``(approver, approved commit)`` for a start in ``phase``; refuse when a maintainer requests changes.
+    """``(approver, approved commit)`` for a start in ``phase``.
 
     ``validate`` needs a maintainer's approving review of the head ``sha``. ``explore`` takes the
-    most recent maintainer whose latest decision approves, at any commit.
+    most recent maintainer whose latest decision approves, at any commit. A maintainer whose latest
+    decision requests changes blocks both.
     """
     bot = (resolve_self_login(token) or "").lower()
     if not bot:
@@ -459,7 +460,7 @@ def _records(client: Callable[[str], Any], settings: JobSettings, repo: str, num
     prefix = f"ledger/{repo}/{number}/"
     listing = s3.list_objects_v2(Bucket=settings.bucket, Prefix=prefix, MaxKeys=_MAX_LEDGER_ENTRIES)
     if listing.get("IsTruncated"):
-        raise JobRefused(f"{repo}#{number} has more than {_MAX_LEDGER_ENTRIES} ledger entries; no more jobs can start.")
+        raise JobRefused(f"{repo}#{number} has more than {_MAX_LEDGER_ENTRIES} ledger entries. No more jobs can start.")
     now, records = _now(), []
     for item in listing.get("Contents", []):
         entry = json.loads(s3.get_object(Bucket=settings.bucket, Key=item["Key"])["Body"].read())
