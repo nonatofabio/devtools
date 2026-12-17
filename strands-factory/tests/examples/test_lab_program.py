@@ -4,6 +4,7 @@ match published values and the numbers its files state."""
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import io
 import json
@@ -91,6 +92,7 @@ def test_notebook_job_specs_pass_run_job_validation(spec: str) -> None:
     assert SETTINGS is not None and "ml.m5.large" in SETTINGS.instance_types
     files = _study_files()
     assert set(files) == {"STUDY.md", "NOTEBOOK.md", "run.py", "summarize.py"}
+    assert rj.PLAN_FILES == {"explore": "NOTEBOOK.md", "validate": "VALIDATION.md"}
     job = rj._job_spec(files, spec, SETTINGS, "NOTEBOOK.md")
     assert (job["analysis"], job["args"]["seed"], job["args"]["n"]) == (
         "summarize.py",
@@ -100,7 +102,7 @@ def test_notebook_job_specs_pass_run_job_validation(spec: str) -> None:
     assert rj._JOB_NAME.fullmatch(f"{SETTINGS.tag}-abc1234-{spec}")
 
 
-@pytest.mark.parametrize("spec", ["primary", "replication"])
+@pytest.mark.parametrize("spec", ["validate", "validate-2"])
 def test_validation_job_specs_pass_run_job_validation(spec: str) -> None:
     assert SETTINGS is not None
     files = _study_files(validated=True)
@@ -116,11 +118,17 @@ def test_validation_job_specs_pass_run_job_validation(spec: str) -> None:
     assert (job["analysis"], job["args"]["replications"]) == ("analyze.py", 20_000)
 
 
-def test_t1_reserves_at_most_a_quarter_of_the_budget() -> None:
-    text = (PROGRAM / STUDY / "STUDY.md").read_text()
-    (body,) = re.findall(r"^```budget\n(.*?)^```$", text, re.M | re.S)
-    budget = json.loads(body)
-    assert list(budget) == ["instance_hours"] and budget["instance_hours"] == 2
+def test_t1_reserves_at_most_a_quarter_of_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``run_job`` reads the budget from STUDY.md at the approved commit, here served by a stub."""
+    card = (PROGRAM / STUDY / "STUDY.md").read_bytes()
+    stored = {"type": "file", "encoding": "base64", "size": len(card)}
+    monkeypatch.setattr(
+        rj, "_rest_call", lambda *_: {**stored, "content": base64.b64encode(card).decode()}
+    )
+    budget = {
+        "instance_hours": rj._budget("example-org/lab-program", STUDY, "a" * 40, "token", SETTINGS)
+    }
+    assert budget["instance_hours"] == 2
     blocks = _blocks("NOTEBOOK.md")
     assert list(blocks) == ["t1-s1", "t1-s2"]
     reserved = sum(
@@ -140,10 +148,10 @@ def test_validation_seeds_appear_in_no_notebook_block() -> None:
     assert explored == {1, 2} and validated == [101, 102]
     assert not explored & set(validated)
     # The untouched test keeps the explored design apart from its seeds and replications.
-    t1, primary = _blocks("NOTEBOOK.md")["t1-s1"], _blocks("VALIDATION.md")["primary"]
+    t1, validate = _blocks("NOTEBOOK.md")["t1-s1"], _blocks("VALIDATION.md")["validate"]
     assert (t1["args"]["n"], t1["args"]["bootstrap"]) == (
-        primary["args"]["n"],
-        primary["args"]["bootstrap"],
+        validate["args"]["n"],
+        validate["args"]["bootstrap"],
     )
 
 
@@ -194,7 +202,7 @@ def test_the_launcher_validates_at_a_tiny_scale(tmp_path: Path) -> None:
     _, model = _launch(
         tmp_path,
         files,
-        rj._job_spec(files, "primary", SETTINGS, "VALIDATION.md"),
+        rj._job_spec(files, "validate", SETTINGS, "VALIDATION.md"),
         replications=25,
         bootstrap=40,
     )
