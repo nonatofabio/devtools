@@ -9,7 +9,8 @@ Verify with tools: re-read the written file and check items against the gatherer
 - Nothing fabricated: spot-check one item per section against a tool result in the transcript. A
   paper, study or verdict no tool returned is a hard failure.
 - Every item has a real link. Every paper is dated inside the window by a tool result.
-- Lab items quote verdicts as RESULTS.md and FINDINGS.md state them, negative results included.
+- Lab items quote rows and verdicts as FINDINGS.md and RESULTS.md state them, negative results
+  included, and say which rows are learnings and which are validated.
 - Papers are capped at 8 and ranked by the agenda topics, or the fallback is stated.
 - Both sections present; an empty or failed source is one honest line. The TL;DR says nothing the
   sections do not.
