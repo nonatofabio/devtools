@@ -388,7 +388,9 @@ VALIDATE = ('{"entrypoint": "run.py", "analysis": "analyze.py", "args": {"seed":
             ' "instance_type": "ml.m5.large", "instance_count": 1, "max_runtime_minutes": 30}\n')
 
 
-def _refresh(tmp_path: Path, pins: str, *tests: str, t1: str = T1, code: str = "print('v1.1')\n") -> tuple[subprocess.CompletedProcess, Path]:
+def _refresh(
+    tmp_path: Path, pins: str, *tests: str, t1: str = T1, code: str = "print('v1.1')\n", requirements: str = ""
+) -> tuple[subprocess.CompletedProcess, Path]:
     """Run the refresh entry's script on an original study whose T1 pins a model in ``args``."""
     (command,) = [b for b in _bash(SKILL) if b.startswith("python3 - <scratch>/pins.txt")]
     script = command.split("<<'EOF'\n", 1)[1].rsplit("EOF", 1)[0]
@@ -404,9 +406,17 @@ def _refresh(tmp_path: Path, pins: str, *tests: str, t1: str = T1, code: str = "
     (refresh / "NOTEBOOK.md").write_text(header)
     (refresh / "VALIDATION.md").write_text(f"# Validation: demo\n\nUntouched: seed = 101\n\n```job validate\n{VALIDATE}```\n")
     (refresh / "run.py").write_text(code)
+    if requirements:
+        (refresh / "requirements.txt").write_text(requirements)
     (tmp_path / "pins.txt").write_text(pins)
     argv = [sys.executable, "-", str(tmp_path / "pins.txt"), str(original / "NOTEBOOK.md"), str(refresh), *tests]
     return subprocess.run(argv, input=script, capture_output=True, text=True), refresh
+
+
+def _r1(refresh: Path) -> dict[str, Any]:
+    """The R1 block of the refresh notebook, as run_job's own check reads it."""
+    files = {"NOTEBOOK.md": (refresh / "NOTEBOOK.md").read_bytes(), "run.py": b"", "summarize.py": b""}
+    return rj._job_spec(files, "r1", SETTINGS, "NOTEBOOK.md")
 
 
 def test_the_refresh_script_moves_every_pin_into_the_copied_job_blocks(tmp_path):
@@ -421,20 +431,54 @@ def test_the_refresh_script_moves_every_pin_into_the_copied_job_blocks(tmp_path)
     assert r1["args"] == {"seed": 1, "model": "example-org/tiny@v1.1", "data": "squad-v1.0.1"}
     assert rj._job_spec(files, "validate", SETTINGS, "VALIDATION.md")["args"]["model"] == "example-org/tiny@v1.1"
     assert "Untouched: seed = 101" in validation
+    # One printed line per change, and the R entry lists its own.
+    assert run.stdout.splitlines()[:2] == [
+        'r1 args.model: "example-org/tiny@v1.0" -> "example-org/tiny@v1.1"',
+        'validate args.model: "example-org/tiny@v1.0" -> "example-org/tiny@v1.1"',
+    ]
+    assert '- `r1` `args.model`: "example-org/tiny@v1.0" -> "example-org/tiny@v1.1"' in notebook
+
+
+def test_the_refresh_script_moves_a_pin_held_as_a_number(tmp_path):
+    numeric = T1.replace('"seed": 1', '"seed": 1, "library_version": 2.1')
+    run, refresh = _refresh(tmp_path / "float", "Pin: tinylib 2.1 -> 2.2\n", "T1", t1=numeric)
+    assert run.returncode == 0, run.stderr
+    assert _r1(refresh)["args"]["library_version"] == 2.2 and _r1(refresh)["args"]["seed"] == 1
+    assert "r1 args.library_version: 2.1 -> 2.2" in run.stdout
+    assert "- `r1` `args.library_version`: 2.1 -> 2.2" in (refresh / "NOTEBOOK.md").read_text()
+    # An integral new pin stays an integer.
+    run, refresh = _refresh(tmp_path / "int", "Pin: tinylib 2.1 -> 3\n", "T1", t1=numeric)
+    assert run.returncode == 0, run.stderr
+    value = _r1(refresh)["args"]["library_version"]
+    assert value == 3 and isinstance(value, int)
+
+
+def test_the_refresh_script_moves_a_pin_held_as_a_number_and_inside_strings_of_one_block(tmp_path):
+    both = T1.replace('"seed": 1', '"seed": 1, "library_version": 2.1, "wheel": "tinylib-2.1-py3"')
+    run, refresh = _refresh(tmp_path, "Pin: tinylib 2.1 -> 2.2\n", "T1", t1=both)
+    assert run.returncode == 0, run.stderr
+    args = _r1(refresh)["args"]
+    assert (args["library_version"], args["wheel"], args["data"]) == (2.2, "tinylib-2.2-py3", "squad-v1.0.1")
+    assert run.stdout.splitlines()[:2] == [
+        "r1 args.library_version: 2.1 -> 2.2", 'r1 args.wheel: "tinylib-2.1-py3" -> "tinylib-2.2-py3"',
+    ]
 
 
 def test_the_refresh_script_fails_and_writes_nothing_when_an_old_pin_remains(tmp_path):
-    numeric = T1.replace('"seed": 1', '"seed": 1, "lib": 2.1')
-    for i, (pins, tests, t1, code, why) in enumerate([
-        ("Pin: tinylib 2.1 -> 2.2\n", ("T1",), numeric, "print(1)\n", "An old pin remains"),  # a number in args
-        ("Pin: example-org/tiny v1.0 -> v1.1\n", ("T1",), T1, "M = 'example-org/tiny@v1.0'\n", "run.py:1"),  # a missed line
-        ("Pin: example-org/tiny v1.0 -> v1.1\n", ("T9",), T1, "print(1)\n", "no T9 entry"),
-        ("example-org/tiny v1.0 v1.1\n", ("T1",), T1, "print(1)\n", "Pin: <artifact> <old> -> <new>"),
+    for i, (pins, tests, code, requirements, why) in enumerate([
+        ("Pin: example-org/tiny v1.0 -> v1.1\n", ("T1",), "M = 'example-org/tiny@v1.0'\n", "", "run.py:1"),  # a missed line
+        ("Pin: tinylib 2.1 -> 2.2\n", ("T1",), "print(1)\n", "tinylib==2.1\n", "requirements.txt:1"),  # a missed pin
+        ("Pin: example-org/tiny v1.0 -> v1.1\n", ("T9",), "print(1)\n", "", "no T9 entry"),
+        ("example-org/tiny v1.0 v1.1\n", ("T1",), "print(1)\n", "", "Pin: <artifact> <old> -> <new>"),
     ]):
-        run, refresh = _refresh(tmp_path / str(i), pins, *tests, t1=t1, code=code)
+        run, refresh = _refresh(tmp_path / str(i), pins, *tests, code=code, requirements=requirements)
         assert run.returncode != 0 and why in run.stderr, (why, run.stderr)
         assert "## R" not in (refresh / "NOTEBOOK.md").read_text()
         assert "tiny@v1.0" in (refresh / "VALIDATION.md").read_text()
+    entry = _flat(SKILL).split("**Refresh entry.**", 1)[1].split("2. **Code.**", 1)[0]
+    assert "by hand" not in entry  # no manual recovery: there is no R block to edit
+    assert "as a number when a value equals a numeric old pin" in entry
+    assert "It prints one line per change (spec, key path, old, new), and each R entry lists its changes" in entry
 
 
 def test_every_jobs_check_lasts_through_a_long_study():
@@ -490,9 +534,13 @@ def test_the_three_sources_of_numbers_are_stated_in_the_skill_goals_and_persona(
     assert "An accounting value (job status, hours, budget used and left) comes from `run_job list`" in skill
     assert "A planned input: a committed job block, STUDY.md or VALIDATION.md" in goals
     assert "A result: a recorded job's file printed in this conversation" in goals and "An accounting value: `run_job list`" in goals
-    assert "comes from a committed job block, STUDY.md or VALIDATION.md" in persona
-    assert "output file of a recorded job that you downloaded and printed" in persona
+    assert "In NOTEBOOK.md, FINDINGS.md, RESULTS.md and study comments, a number has one of three sources" in persona
+    assert "A planned input (a seed, scale, sample size, cap, budget or job `args` value) comes from a committed job block, STUDY.md or VALIDATION.md" in persona
+    assert "A result comes only from an output file of a recorded job that you downloaded and printed" in persona
     assert "Job status, hours and budget come from `run_job list`" in persona
+    # Prior work is a separate rule, never a fourth source of study results.
+    assert "Separately, a number from prior work (in a proposal or a writeup) cites its page and table" in persona
+    assert "or from the page and table of a source" not in persona
     for text in (skill, goals):
         assert "never cite their numbers" in text or "No sandbox number is cited" in text
 
