@@ -66,12 +66,18 @@ _TAR_BLOCK = 512
 _MAX_TAG_VALUE = 256
 _MAX_CARD_BYTES = 256 * 2**10
 _MAX_LEDGER_ENTRIES = 1000
-# A ledger entry whose job SageMaker does not know is a start in progress only this long.
-_NOT_FOUND_GRACE = timedelta(minutes=15)
+# A start creates its job at most this long after it wrote the ledger entry, else it cancels the entry.
+_CREATE_DEADLINE = timedelta(minutes=10)
+# A ledger entry whose job SageMaker does not know reserves its hours this long. The deadline, plus
+# the create call's own timeouts and retries (below), ends well inside it.
+_NOT_FOUND_GRACE = timedelta(minutes=20)
+# botocore's "max_attempts" counts retries only: "total_max_attempts" counts the first attempt too.
+_AWS_CONFIG = {"connect_timeout": 10, "read_timeout": 60, "retries": {"mode": "standard", "total_max_attempts": 3}}
 _ENDED = frozenset({"Completed", "Failed", "Stopped"})
 _TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 # Instance-hours are sums of fractions: ignore a rounding error in the budget check.
 _EPSILON = 1e-9
+_CANCELLED = "The ledger entry is cancelled, and this (commit, spec) pair cannot run again: push a commit first."
 _REVIEW_PAGES = 10
 _MAINTAINER_ROLES = frozenset({"admin", "maintain"})
 _DECISIVE_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
@@ -161,14 +167,15 @@ def job_settings(config: Config) -> JobSettings | None:
 
 
 def aws_clients(config: Config) -> Callable[[str], Any]:
-    """Lazy, cached boto3 clients from the runtime's role."""
+    """Lazy, cached boto3 clients from the runtime's role, with explicit timeouts and retries."""
     cache: dict[str, Any] = {}
 
     def client(service: str) -> Any:
         if service not in cache:
             import boto3
+            from botocore.config import Config as BotoConfig
 
-            cache[service] = (config.boto_session() or boto3).client(service)
+            cache[service] = (config.boto_session() or boto3).client(service, config=BotoConfig(**_AWS_CONFIG))
         return cache[service]
 
     return client
@@ -245,7 +252,6 @@ def _authorize(repo: str, number: int, sha: str, token: str, phase: str) -> tupl
     # GitHub lists reviews oldest first. A comment-only review changes no one's decision. ``latest``
     # keeps each reviewer's latest decision, in the order of those decisions.
     latest: dict[str, dict[str, Any]] = {}
-    at_head: list[str] = []
     for review in reviews:
         login = ((review.get("user") or {}).get("login") or "") if isinstance(review, dict) else ""
         state = review.get("state") if login else None
@@ -253,23 +259,25 @@ def _authorize(repo: str, number: int, sha: str, token: str, phase: str) -> tupl
             continue
         latest.pop(login, None)
         latest[login] = review
-        if state == "APPROVED" and review.get("commit_id") == sha and login not in at_head:
-            at_head.append(login)
     for login, review in latest.items():
         if review["state"] == "CHANGES_REQUESTED" and maintainer(login):
             raise JobRefused(f"Maintainer {login} requested changes; their latest review must not block.")
+    # Only a latest decision counts: a dismissal or a newer review replaces an older approval.
+    for login, review in reversed(latest.items()):
+        commit = review.get("commit_id")
+        if (
+            review["state"] == "APPROVED"
+            and isinstance(commit, str)
+            and _SHA.fullmatch(commit)
+            and (phase == "explore" or commit == sha)
+            and maintainer(login)
+        ):
+            return login, commit
     if phase == "validate":
-        for login in at_head:
-            if maintainer(login):
-                return login, sha
         raise JobRefused(
             f"No repository admin or maintainer (other than the agent) approved head commit {sha[:7]}. "
             "Ask a maintainer to approve the study PR at this commit."
         )
-    for login, review in reversed(latest.items()):
-        commit = review.get("commit_id")
-        if review["state"] == "APPROVED" and isinstance(commit, str) and _SHA.fullmatch(commit) and maintainer(login):
-            return login, commit
     raise JobRefused(
         "No repository admin or maintainer (other than the agent) has approved this study. "
         f"The PI's approving review of the study PR approves {STUDY_CARD} and its budget."
@@ -447,47 +455,52 @@ def _missing(error: Any) -> bool:
     )
 
 
-def _records(client: Callable[[str], Any], settings: JobSettings, repo: str, number: int) -> list[dict[str, Any]]:
-    """The PR's ledger entries, oldest first, each with its status and counted instance-hours.
+def _created(entry: dict[str, Any]) -> datetime:
+    return datetime.strptime(entry["created"], _TIME_FORMAT).replace(tzinfo=timezone.utc)
 
-    A cancelled entry counts 0. A running job counts its reservation. An ended job counts its
-    billable time. A job that SageMaker does not know counts its reservation for 15 minutes after
-    its entry was written, then 0.
+
+def _records(client: Callable[[str], Any], settings: JobSettings, repo: str, number: int) -> list[dict[str, Any]]:
+    """Every ledger entry of the PR, oldest first, each with its status and counted instance-hours.
+
+    SageMaker answers for every entry, a cancelled one included, so a job that exists always counts
+    by its status: a running job its reservation, an ended job its billable time. An entry whose job
+    SageMaker does not know counts 0 when it is cancelled. Otherwise it counts its reservation for
+    20 minutes after its entry was written, then 0.
     """
     from botocore.exceptions import ClientError
 
-    s3 = client("s3")
-    prefix = f"ledger/{repo}/{number}/"
-    listing = s3.list_objects_v2(Bucket=settings.bucket, Prefix=prefix, MaxKeys=_MAX_LEDGER_ENTRIES)
-    if listing.get("IsTruncated"):
-        raise JobRefused(f"{repo}#{number} has more than {_MAX_LEDGER_ENTRIES} ledger entries. No more jobs can start.")
+    s3, keys, page = client("s3"), [], {"Bucket": settings.bucket, "Prefix": f"ledger/{repo}/{number}/"}
+    while True:
+        listing = s3.list_objects_v2(**page)
+        keys += [item["Key"] for item in listing.get("Contents", [])]
+        if not listing.get("IsTruncated"):
+            break
+        page["ContinuationToken"] = listing["NextContinuationToken"]
     now, records = _now(), []
-    for item in listing.get("Contents", []):
-        entry = json.loads(s3.get_object(Bucket=settings.bucket, Key=item["Key"])["Body"].read())
+    for key in keys:
+        entry = json.loads(s3.get_object(Bucket=settings.bucket, Key=key)["Body"].read())
         reservation = entry["instance_count"] * entry["max_runtime_minutes"] / 60
         hours, reserved, output = 0.0, False, None
-        if "cancelled" in entry:
-            status = "Cancelled"
-        else:
-            try:
-                d = client("sagemaker").describe_training_job(TrainingJobName=entry["job"])
-            except ClientError as e:
-                if not _missing(e):
-                    raise
-                status = "NotFound"
-                created = datetime.strptime(entry["created"], _TIME_FORMAT).replace(tzinfo=timezone.utc)
-                reserved = now - created < _NOT_FOUND_GRACE
-                hours = reservation if reserved else 0.0
+        try:
+            d = client("sagemaker").describe_training_job(TrainingJobName=entry["job"])
+        except ClientError as e:
+            if not _missing(e):
+                raise
+            if "cancelled" in entry:
+                status = "Cancelled"
             else:
-                status, output = d["TrainingJobStatus"], (d.get("ModelArtifacts") or {}).get("S3ModelArtifacts")
-                if status in _ENDED:
-                    seconds = d.get("BillableTimeInSeconds")
-                    if seconds is None:
-                        seconds = d.get("TrainingTimeInSeconds") or 0
-                    count = (d.get("ResourceConfig") or {}).get("InstanceCount") or entry["instance_count"]
-                    hours = seconds * count / 3600
-                else:
-                    hours, reserved = reservation, True
+                status, reserved = "NotFound", now - _created(entry) < _NOT_FOUND_GRACE
+                hours = reservation if reserved else 0.0
+        else:
+            status, output = d["TrainingJobStatus"], (d.get("ModelArtifacts") or {}).get("S3ModelArtifacts")
+            if status in _ENDED:
+                seconds = d.get("BillableTimeInSeconds")
+                if seconds is None:
+                    seconds = d.get("TrainingTimeInSeconds") or 0
+                count = (d.get("ResourceConfig") or {}).get("InstanceCount") or entry["instance_count"]
+                hours = seconds * count / 3600
+            else:
+                hours, reserved = reservation, True
         records.append({"entry": entry, "status": status, "hours": hours, "reserved": reserved, "output": output})
     return sorted(records, key=lambda r: (r["entry"]["created"], r["entry"]["job"]))
 
@@ -541,7 +554,10 @@ def start_job(
     files = _study_files(_download(f"/repos/{repo}/tarball/{sha}", token), study)
     job = _job_spec(files, spec, settings, PLAN_FILES[phase])
     reservation = job["instance_count"] * job["max_runtime_minutes"] / 60
-    used, reserved = _usage(_records(client, settings, repo, number), study)
+    records = _records(client, settings, repo, number)
+    if len(records) >= _MAX_LEDGER_ENTRIES:
+        raise JobRefused(f"{repo}#{number} has {len(records)} ledger entries, the most a PR can have. No more jobs can start.")
+    used, reserved = _usage(records, study)
     if used + reserved + reservation > budget + _EPSILON:
         view = _budget_view(budget, used, reserved)
         raise JobRefused(
@@ -563,15 +579,20 @@ def start_job(
         "instance_type": job["instance_type"], "instance_count": job["instance_count"],
         "max_runtime_minutes": job["max_runtime_minutes"], "created": _now().strftime(_TIME_FORMAT),
     }
+    deadline = _created(entry) + _CREATE_DEADLINE
     s3, ledger_key = client("s3"), f"ledger/{repo}/{number}/{name}.json"
     # The ledger entry comes first, and only once: S3 refuses the write when the key exists.
     s3.put_object(Bucket=settings.bucket, Key=ledger_key, Body=json.dumps(entry).encode(), IfNoneMatch="*")
     try:
         # Write, then check: a start that wrote its entry at the same time is counted now.
-        used, reserved = _usage(_records(client, settings, repo, number), study)
+        records = _records(client, settings, repo, number)
+        if len(records) > _MAX_LEDGER_ENTRIES:
+            raise JobRefused(f"{repo}#{number} has more than {_MAX_LEDGER_ENTRIES} ledger entries. No more jobs can start.")
+        used, reserved = _usage(records, study)
         if used + reserved > budget + _EPSILON:
             raise JobRefused("Another start took the rest of the budget; start again.")
-        s3.put_object(Bucket=settings.bucket, Key=code_key, Body=body)
+        # The code a job ran is never replaced.
+        s3.put_object(Bucket=settings.bucket, Key=code_key, Body=body, IfNoneMatch="*")
         sagemaker = client("sagemaker")
         # Script mode, as the SageMaker Python SDK sends it: every hyperparameter value JSON-encoded.
         hyperparameters = {
@@ -582,6 +603,12 @@ def start_job(
             "sagemaker_region": sagemaker.meta.region_name,
         }
         tags = (settings.tag, repo, str(number), sha, study, spec, phase, approver, approval)
+        # Past the deadline, a count may soon release this entry's hours: never create the job then.
+        if _now() > deadline:
+            raise JobRefused(
+                f"More than {_CREATE_DEADLINE.seconds // 60} minutes passed after the ledger entry was written, "
+                "so the job was not created."
+            )
         sagemaker.create_training_job(
             TrainingJobName=name,
             AlgorithmSpecification={"TrainingImage": settings.image, "TrainingInputMode": "File"},
@@ -597,15 +624,26 @@ def start_job(
             Tags=[{"Key": k, "Value": v} for k, v in zip(JOB_TAG_KEYS, tags, strict=True)],
         )
     except (JobRefused, ClientError) as e:
-        # The job does not exist, so its entry counts 0 from now on.
-        code = None if isinstance(e, JobRefused) else e.response.get("Error", {}).get("Code")
+        error = {} if isinstance(e, JobRefused) else e.response.get("Error", {})
+        code = error.get("Code")
+        if code == "ResourceInUse":
+            # A retried request whose first attempt created the job gets this answer. The entry stays,
+            # and every count finds the job by its status.
+            raise JobRefused(
+                f"SageMaker already has the job {name}. A retried request may have created it, so its ledger "
+                f"entry stays. Call run_job status for {name} before you start anything else."
+            ) from None
+        # A cancelled entry counts 0 only while SageMaker does not know its job.
         reason = str(e) if code is None else f"AWS refused the call ({code})"
         try:
             cancelled = json.dumps({**entry, "cancelled": reason}).encode()
             s3.put_object(Bucket=settings.bucket, Key=ledger_key, Body=cancelled)
-        except Exception:  # noqa: BLE001 - the entry of a job that does not exist counts 0 after 15 minutes
+        except Exception:  # noqa: BLE001 - an entry whose job does not exist counts 0 after 20 minutes
             logger.warning("run_job could not cancel the ledger entry %s", ledger_key, exc_info=True)
-        raise
+        if code == "PreconditionFailed":
+            raise JobRefused("That job already exists: each (commit, spec) pair runs once.") from None
+        refusal = str(e) if code is None else f"AWS refused the call ({code}): {error.get('Message')}"
+        raise JobRefused(f"{refusal} {_CANCELLED}") from None
     logger.info("run_job started %s (%s#%d at %s, %s, approved by %s)", name, repo, number, sha, phase, approver)
     return {
         "job": name,
@@ -730,7 +768,7 @@ def make_run_job(gh: GitHubSettings, settings: JobSettings, client: Callable[[st
             return _result("error", f"GitHub answered HTTP {e.code}; nothing was started.")
         except ClientError as e:
             error = e.response.get("Error", {})
-            if error.get("Code") in ("ResourceInUse", "PreconditionFailed"):
+            if error.get("Code") == "PreconditionFailed":
                 return _result("error", "That job already exists: each (commit, spec) pair runs once.")
             return _result("error", f"AWS refused the call ({error.get('Code')}): {error.get('Message')}")
         except Exception as e:  # noqa: BLE001 - a malformed answer is reported, never raised
