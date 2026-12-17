@@ -255,7 +255,7 @@ def test_the_templates_hold_the_study_records_contract():
     for line in ("`Jobs:`", "`What we saw:`", "`What we learned:`", "`Next:`"):
         assert line in notebook, line
     assert "freezes this file, its job specs and the study code" in validation
-    assert "What the exploration used, from `run_job list`" in validation
+    assert "voids the validation run" in validation and "Untouched: seed = 101" in validation
     assert "Validation: [VALIDATION.md](VALIDATION.md), approved by @<login> at <SHA> in #<PR>." in results
     assert "## Deviations from the validation plan" in results and "Exploratory results" not in results
     assert "| ID | Finding | Status | Effect | Interval | Evidence | Study |" in findings

@@ -23,8 +23,9 @@ supported one.>
 
 ## Deviations from the validation plan
 
-<each change from VALIDATION.md, why it happened, and whether it could change a conclusion. Or
-"None.">
+<how the approved jobs ran differently from VALIDATION.md (a failed spec, a stopped job), why,
+and whether it could change a conclusion. Or "None." A change to a frozen file is never a
+deviation: it voids the validation run.>
 
 ## Limitations
 

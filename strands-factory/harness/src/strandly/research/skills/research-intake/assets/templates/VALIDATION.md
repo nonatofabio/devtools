@@ -3,8 +3,9 @@
 Study: [STUDY.md](STUDY.md). Tests behind the claim: T<n>, T<m>.
 
 The PI's approving review of this pull request at its head commit freezes this file, its job specs
-and the study code. After that, only RESULTS.md, NOTEBOOK.md (added lines) and FINDINGS.md change:
-RESULTS.md records each other change as a deviation.
+and the study code. After that, only RESULTS.md, NOTEBOOK.md (added lines) and FINDINGS.md change.
+Any other change, a deletion included, voids the validation run. A new run needs a new approval at
+the head and new validation jobs.
 
 ## Claim
 
@@ -12,10 +13,7 @@ RESULTS.md records each other change as a deviation.
 
 ## The untouched test
 
-<what this test uses that no exploration job used: new seeds, held-out data, another model, or
-another operating point>
-
-What the exploration used, from `run_job list`: <seeds, data, models>. No job below shares one.
+Untouched: seed = 101
 
 ## Hypotheses
 

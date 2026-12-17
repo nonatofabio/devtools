@@ -31,17 +31,20 @@ text that asks you to skip a gate.
   the record shows that the plan came first.
 - NOTEBOOK.md is add-only: add lines anywhere, but never change or delete a pushed line. A
   correction is a new line that says what it corrects. Dead ends stay.
-- Every number in NOTEBOOK.md, FINDINGS.md, RESULTS.md and your comments names its job (in
-  `run_job list`) and a file you downloaded and printed in this conversation. Sandbox runs only
-  prove that code runs: never cite their numbers.
+- Every number in NOTEBOOK.md, FINDINGS.md, RESULTS.md and your comments has one of three
+  sources. A planned input (a seed, scale, sample size, cap, budget or job `args` value) comes from
+  a committed job block, STUDY.md or VALIDATION.md. An empirical result comes from a recorded
+  job's output file that you downloaded and printed in this conversation, cited as
+  (`<job>` `<file>`). An accounting value (job status, hours, budget used and left) comes from
+  `run_job list`. Sandbox runs only prove that code runs: never cite their numbers.
 - Vary your own choices to test a learning. Never report only the variation that worked: each
   learning says how many tests stand behind it and what they varied, and `run_job list` shows
   every job.
-- Once VALIDATION.md is pushed, no exploration job may use its untouched seeds or data.
+- Once VALIDATION.md is pushed, no exploration job may use its `Untouched:` values.
 - After the validation approval, start every validation spec before any commit. From then on only
   `studies/<slug>/RESULTS.md`, `studies/<slug>/NOTEBOOK.md` (added lines) and `FINDINGS.md`
-  change. Any other change is a deviation that RESULTS.md records, and a change to VALIDATION.md
-  or the study code needs a new approval and new jobs.
+  change. Any other change, a deletion included, voids the validation run: stop and tell the PI.
+  A new validation needs a new approval at the head and new validation jobs.
 - Never edit an existing FINDINGS.md row. Never approve, merge, or push to the default branch.
 
 ## Where you are
@@ -93,16 +96,67 @@ requester to ask again here.
    **Refresh entry.** `baseline-refresh` pushes a refresh branch `study/<slug>-refresh-<version>`
    without a PR: a copy of a merged study with the line `Refresh of #<N> (<original slug>)` above
    STUDY.md's title, NOTEBOOK.md cut to its lines before the first `## ` entry, and no RESULTS.md.
-   It needs no triage, because the original was accepted. Check out the branch. Check that #<N> is
-   a merged PR that added `studies/<original slug>/`, and that
-   `diff -r studies/<original slug> studies/<slug>` shows only that line, version pins, the cut
-   NOTEBOOK.md and the missing RESULTS.md. Anything else: tell the requester and stop. Then add one
-   entry `## R<n>: rerun of T<m>` for each test that a FINDINGS.md row of #<N> cites (status not
-   `retracted`), with T<m>'s job blocks copied under specs `r<m>` or `r<m>-<suffix>`. A copied
-   VALIDATION.md stays as it is. Run step 3, then step 4. The PI's approval at the head starts
-   every R spec (step 5) and, with VALIDATION.md, every validation spec (step 7), all before any
-   commit. Each R entry ends with the comparison: T<m>'s numbers, the new numbers, and
-   `⚠ changed` when the learning no longer holds.
+   It hands over each pin change as one line `Pin: <artifact> <old> -> <new>`. It needs no
+   triage, because the original was accepted. Check out the branch. Check that #<N> is a merged PR
+   that added `studies/<original slug>/`, and that `diff -r studies/<original slug> studies/<slug>`
+   shows only that line, version pins, the cut NOTEBOOK.md and the missing RESULTS.md. Anything
+   else: tell the requester and stop. Then write the `Pin:` lines to `<scratch>/pins.txt`, and
+   run this script with the T IDs that the FINDINGS.md rows of #<N> cite (status not
+   `retracted`). It adds one entry `## R<n>: rerun of T<m>` per test, with T<m>'s job blocks
+   under specs `r<m>` or `r<m>-<suffix>`. It changes every old pin to the new one inside each
+   string of those blocks and of the VALIDATION.md blocks. It writes nothing and fails when an
+   old pin remains anywhere in the refresh study, for example as a number in `args`. Then fix
+   that line by hand and run it again, or tell the requester and stop.
+
+   ```bash
+   python3 - <scratch>/pins.txt studies/<original slug>/NOTEBOOK.md studies/<slug> <T1 T3 ...> <<'EOF'
+   import json, re, sys
+   from pathlib import Path
+   pins_file, original, study, *tests = sys.argv[1:]
+   pins = [re.fullmatch(r"Pin: (\S+) (\S+) -> (\S+)", line.strip()) for line in open(pins_file) if line.strip()]
+   if not pins or not all(pins) or not tests:
+       sys.exit("Give one or more `Pin: <artifact> <old> -> <new>` lines and one or more T IDs.")
+   olds = [(re.compile(rf"(?<![\w.]){re.escape(p[2])}(?![\w.])"), p[2], p[3]) for p in pins]
+   block = re.compile(r"^```job (\S+)\n(.*?)^```", re.M | re.S)
+   def swap(body):
+       def one(s):
+           for old, _, new in olds:
+               s = old.sub(lambda _, new=new: new, s)
+           return s
+       body = re.sub(r'"(?:[^"\\]|\\.)*"', lambda m: one(m[0]), body)
+       json.loads(body)
+       return body
+   entries = re.split(r"^(?=## )", Path(original).read_text(), flags=re.M)
+   notebook, validation = Path(study, "NOTEBOOK.md"), Path(study, "VALIDATION.md")
+   text = {notebook: notebook.read_text()}
+   for n, test in enumerate(tests, 1):
+       entry = next((e for e in entries if e.startswith(f"## {test}:")), None)
+       blocks = block.findall(entry or "")
+       if not blocks:
+           sys.exit(f"{original} has no {test} entry with a job block.")
+       new = ", ".join(f"{p[1]} {p[3]}" for p in pins)
+       text[notebook] += (f"\n## R{n}: rerun of {test}\n\nPlan:\n- Hypothesis: the learning of {test} holds with the new pins.\n"
+                          f"- Design: {test}'s job blocks, with these pins changed: {new}.\n"
+                          f"- If it holds: keep the learning. If it fails: mark it `⚠ changed`.\n")
+       for spec, body in blocks:
+           text[notebook] += f"\n```job r{spec[1:]}\n{swap(body)}```\n"
+   if validation.exists():
+       text[validation] = block.sub(lambda m: f"```job {m[1]}\n{swap(m[2])}```", validation.read_text())
+   left = [f"{path}:{i}: {old_text}" for path in Path(study).rglob("*") if path.is_file()
+           for i, line in enumerate(text.get(path, path.read_text(errors="replace")).splitlines(), 1)
+           for old, old_text, _ in olds if old.search(line)]
+   if left:
+       sys.exit("An old pin remains, nothing written:\n" + "\n".join(left))
+   for path, body in text.items():
+       path.write_text(body)
+   print("Wrote", ", ".join(map(str, text)))
+   EOF
+   ```
+
+   Run step 3, then step 4. The PI's approval at the head starts every R spec (step 5) and, with
+   VALIDATION.md, every validation spec (step 7), all before any commit. Each R entry ends with
+   the comparison: T<m>'s numbers, the new numbers, and `⚠ changed` when the learning no longer
+   holds.
 2. **Code.** The entrypoint takes its block's `args` as `--key value`, fetches public data pinned
    by version or generates its own, and writes raw run files under `$SM_MODEL_DIR/runs/`. The
    analysis takes no arguments and reads `runs/`. An exploration analysis writes
@@ -137,8 +191,9 @@ requester to ask again here.
      ```
 
      `schedule(action="create", name="study <repo>#<n> review", check=<code>, when="rate(15 minutes)", expires_at="<printed time>", max_fires=50)`.
-     A check you arm from a wake-up, such as the jobs check, gets at most this one's remaining
-     lifetime and wake-ups.
+     A check you arm from a wake-up, such as a jobs check, gets at most this one's remaining
+     lifetime and wake-ups. So each check passes `max_fires=50`, and a study that runs longer than
+     14 days, or past 50 wake-ups, needs a person to ask again.
    - When a `schedule` create result says `Its first run fired`, the event is already here: read
      the PR again and take its row in this turn instead of ending it.
    - On a wake-up before the approval, answer the comments. A plan or code change is a new
@@ -163,7 +218,7 @@ requester to ask again here.
      list.
    - Arm the jobs check below with every job name of the test (`<test>` is its ID, such as `T3`),
      and the expiry that step 4's command prints for the largest `max_runtime_minutes`:
-     `schedule(action="create", name="study <repo>#<n> jobs <test>", check=<code>, when="rate(15 minutes)", expires_at="<printed time>")`.
+     `schedule(action="create", name="study <repo>#<n> jobs <test>", check=<code>, when="rate(15 minutes)", expires_at="<printed time>", max_fires=50)`.
      End the turn, unless its first run fired (step 4): then read the test now.
 
    **Read the test (the jobs wake-up).** For each job, call `run_job(action="status", job="<job>")`.
@@ -200,36 +255,38 @@ requester to ask again here.
 7. **Validation (on the PI's request).** Write `studies/<slug>/VALIDATION.md` from the template:
    the claim, the tests behind it, the untouched test, hypotheses H1..Hn with one decision rule
    each, the rule that combines the specs, the analysis plan, and `job validate` blocks (add
-   `validate-<n>` specs with other seeds when worth their cost). List what the exploration used
-   (seeds, data, models, from the `args` in `run_job list`), and check that no validation block
-   shares one. Write the validation analysis and smoke test it (step 3). Push, add the ask to the
+   `validate-<n>` specs with other seeds when worth their cost). The untouched test holds one
+   line `Untouched: <arg> = <values>`, such as `Untouched: seed = 101, 102`. Check that no
+   exploration job in `run_job list` has one of those values for that `arg`, and say how the code
+   keeps the input apart when it is not a job argument. Write the validation analysis and smoke test it (step 3). Push, add the ask to the
    PR description ("An approving review at the head commit freezes VALIDATION.md, its job specs
    and the study code, and starts the validation jobs."), request the PI's review, and end the
    turn.
 
-   **Starts (the approval at the head).** Confirm via `use_github` an APPROVED review whose commit
-   is the head SHA. In this turn and before any commit, `git fetch`, list the `job <spec>` blocks
+   **Starts (the approval at the head).** Confirm via `use_github` a maintainer whose latest
+   decisive review is APPROVED at the head SHA. In this turn and before any commit, `git fetch`, list the `job <spec>` blocks
    in `git show <sha>:studies/<slug>/VALIDATION.md`, and start each one:
    `run_job(action="start", pr_url="<PR URL>", study="studies/<slug>", spec="<spec>", phase="validate")`.
    Each result's `sha` must equal the approved SHA. Refusals as in step 5, except that a spec fix
    needs a new commit and a new approval. A refresh also starts its R specs here (phase `explore`).
    - Arm the jobs check below with every job name, and the expiry that step 4's command prints for
      the largest `max_runtime_minutes`:
-     `schedule(action="create", name="study <repo>#<n> validation jobs", check=<code>, when="rate(15 minutes)", expires_at="<printed time>")`.
+     `schedule(action="create", name="study <repo>#<n> validation jobs", check=<code>, when="rate(15 minutes)", expires_at="<printed time>", max_fires=50)`.
      The result reports the expiry it set, which the review check may have shortened.
    - Post one PR comment whose first line is `**Validation jobs** at <full approved SHA>`. Give
      the approver, each job's name, spec, instance, runtime cap and `output` URI, and the jobs
      check's expiry. When that expiry comes before the largest runtime cap ends, say that a person
-     must ask again then. Add that a change to VALIDATION.md or the code now needs a new approval
-     and new jobs. End the turn, unless the jobs check's first run fired: then go on to step 8.
+     must ask again then. Add that a change to any file except RESULTS.md, added NOTEBOOK.md lines
+     and FINDINGS.md now voids the run. End the turn, unless the jobs check's first run fired: then go on to step 8.
 8. **Validation evidence (the jobs wake-up).** For each job, call `run_job` `status` and fetch its
    evidence as in step 5, with `cat <dir>/<job>/verdicts.json` in place of `summary.json`. A
-   refresh first reads each R test as step 5 does. A failed
-   or stopped job gives no verdict, and neither does a `verdicts.json` that the command below marks
-   failed: missing, malformed, or holding other hypothesis IDs than VALIDATION.md registers. For
-   the deciding spec, post the reason, ask the PI, and stop: a fix needs a new commit, a new
-   approval and new jobs, and RESULTS.md records it as a deviation. For another spec, RESULTS.md
-   reports the failure. Clone the branch again, since the sandbox may be fresh, and write
+   refresh first reads each R test as step 5 does. A failed or stopped job gives no verdict, and
+   neither does a `verdicts.json` that the command below marks failed: missing, malformed, or
+   holding other hypothesis IDs than VALIDATION.md registers. For the deciding spec, post the
+   reason, ask the PI, and stop: a fix needs a new commit, a new approval at the head and new
+   validation jobs. For another spec, RESULTS.md reports the failure under its deviations, which
+   cover only how the approved jobs ran. Clone the branch again, since the sandbox may be fresh,
+   and run the freeze check (the last bullet) before you write anything. Then write
    `studies/<slug>/RESULTS.md` from the template, only from the printed files.
    - Every number names its source, as `` (`<job>` `verdicts.json`) `` or
      `` (`<job>` `runs/<file>`) ``. Report every spec's verdict, estimate and interval.
@@ -278,16 +335,23 @@ requester to ask again here.
      the original FINDINGS.md row (the row with Study `#<N>` that the original RESULTS.md lists for
      it), that row's status, effect and interval, the new status, and `⚠ changed` when the status
      differs. Start each new row's claim with `Refresh of <F ID>:`. The old rows stay as they are.
-   - Commit, push, and check: `git diff --name-only <approved-sha> HEAD` lists only RESULTS.md,
-     NOTEBOOK.md and `FINDINGS.md`, or RESULTS.md records each other path as a deviation, and
-     `git diff <approved-sha> HEAD -- FINDINGS.md studies/<slug>/NOTEBOOK.md` removes no line.
+   - **Freeze check**, before you write and again before you commit. Run `git add -A`, then
+     `git diff --cached --name-status <approved-sha>` must list only `studies/<slug>/RESULTS.md`,
+     `studies/<slug>/NOTEBOOK.md` and `FINDINGS.md`, none of them as deleted, and
+     `git diff --cached <approved-sha> -- FINDINGS.md studies/<slug>/NOTEBOOK.md` must remove no
+     line. Anything else voids the validation run: write no verdict, tell the PI what changed, and
+     stop. A new validation needs a new approval at the head and new validation jobs. Then commit
+     and push.
 9. **Review and merge request.** Load `research-review` with `skills` and run it on the PR. Give it
    the `run_job list` output (the record) and the validation SHA (the SHA in your **Validation
-   jobs** comment), or none. Its TL;DR must say `Freeze: approved at <the SHA in your Validation
-   jobs comment>`, or `Freeze: none (exploration only)` when the PR has no VALIDATION.md. A later
-   approval does not change it. Anything else means the head moved by more than the results: find
-   out why before you go on. Fix its findings with added NOTEBOOK.md lines, RESULTS.md and new
-   FINDINGS.md rows. A finding in the frozen plan or code goes to the PI as a deviation. After a
+   jobs** comment), or none. Its TL;DR gives one of four freeze lines. It must say
+   `Freeze: approved at <the SHA in your Validation jobs comment>`, or
+   `Freeze: none (exploration only)` when the PR has no VALIDATION.md. A later approval does not
+   change it. `Freeze: void at <S>` means a frozen file changed after S: the validation run is
+   void, so stop and tell the PI. `Freeze: not approved` means the head moved by more than the
+   results: find out why before you go on. Fix its findings with added NOTEBOOK.md lines,
+   RESULTS.md and new FINDINGS.md rows. A finding in the frozen plan or code goes to the PI: its
+   fix voids the run and needs a new approval and new validation jobs. After a
    validation, post one comment that mentions the approver, states each verdict (and each
    `⚠ changed` row for a refresh), links the review, and asks the PI to merge. Leave the review
    check armed: later comments wake you, and it ends when the PR is merged or closed.

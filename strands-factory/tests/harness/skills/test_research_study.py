@@ -4,6 +4,7 @@ parameters, its goals hold its gates and grade doubt, and the critic never gets 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import re
 import shlex
@@ -18,14 +19,17 @@ from typing import Any
 from fake_schedules import FakeDynamoDB, FakeScheduler
 from strandly import research
 from strandly.core.context import RUN_CONTEXT_STATE_KEY, RuntimeContext
-from strandly.ops.schedules.checks import MAX_LIFETIME
+from strandly.ops.schedules import checks
+from strandly.ops.schedules.checks import MAX_LIFETIME, CheckRequest
+from strandly.ops.schedules.model import Actor
 from strandly.ops.schedules.service import ScheduleService
 from strandly.ops.schedules.store import JobStore
 from strandly.ops.schedules.timer import JobTimer, TimerSettings
 from strandly.ops.watches.host import Host
 from strandly.ops.watches.runner import CheckResult, run_check
 from strandly.plugins.goal import CRITIC_EXCLUDED_TOOLS
-from strandly.tools.run_job import RUN_JOB_TOOL_NAME, make_run_job
+from strandly.tools import run_job as rj
+from strandly.tools.run_job import RUN_JOB_TOOL_NAME, JobSettings, make_run_job
 from strandly.tools.schedule import SCHEDULE_TOOL_NAME, make_schedule_tool
 
 STUDY = research.skills() / "study"
@@ -217,7 +221,7 @@ PRIMARY = {"H1": H1, "H2": {**H1, "verdict": "not supported"}}
 def _combine(tmp_path: Path, *specs: Any, ids: str = "H1 H2") -> tuple[int, list[str]]:
     """Run the skill's combining command with VALIDATION.md's ``ids`` over one verdicts.json per
     spec (``None``: no file). Returns the exit code and the hypothesis lines."""
-    (command,) = [b for b in _bash(SKILL) if b.startswith("python3 - ")]
+    (command,) = [b for b in _bash(SKILL) if b.startswith('python3 - "<H1')]
     code = command.split("<<'EOF'\n", 1)[1].rsplit("EOF", 1)[0]
     paths = []
     for i, hypotheses in enumerate(specs):
@@ -349,15 +353,17 @@ def test_the_wake_up_rows_route_each_stage():
     assert _route(closed=True, results=True).startswith("Say so and stop")
 
 
-def test_the_refresh_entry_reruns_each_cited_test_and_marks_a_change():
+def test_the_refresh_entry_hands_off_pins_and_marks_a_change():
     skill = _flat(SKILL)
     entry = skill.split("**Refresh entry.**", 1)[1].split("2. **Code.**", 1)[0]
     for token in (
         "`Refresh of #<N> (<original slug>)` above STUDY.md's title",
         "NOTEBOOK.md cut to its lines before the first `## ` entry",
+        "It hands over each pin change as one line `Pin: <artifact> <old> -> <new>`",
         "`diff -r studies/<original slug> studies/<slug>`",
-        "`## R<n>: rerun of T<m>` for each test that a FINDINGS.md row of #<N> cites",
+        "one entry `## R<n>: rerun of T<m>` per test",
         "specs `r<m>` or `r<m>-<suffix>`",
+        "fails when an old pin remains",
         "Run step 3, then step 4",
         "with VALIDATION.md, every validation spec (step 7)",
         "`⚠ changed` when the learning no longer holds",
@@ -369,7 +375,138 @@ def test_the_refresh_entry_reruns_each_cited_test_and_marks_a_change():
     assert "## Refresh comparison" in results and "| Hypothesis | Original row | Original | Refresh | Change |" in results
     assert "STUDY.md starts with `Refresh of #<N> (<original slug>)`" in results
     goals = _flat(GOALS)
-    assert "reruns each cited test as an R entry with `⚠ changed` marks" in goals and "`## Refresh comparison`" in goals
+    assert "reruns each cited test as an R entry with `⚠ changed` marks" in goals
+    assert "every handed-off pin is changed in its job blocks" in goals and "`## Refresh comparison`" in goals
+
+
+SETTINGS = JobSettings("arn:aws:iam::123456789012:role/r", "bucket", "image", "lab-dev",
+                       frozenset({"ml.m5.large", "ml.m5.xlarge"}), 24, 1, 100)
+T1 = ('{"entrypoint": "run.py", "analysis": "summarize.py",\n'
+      ' "args": {"seed": 1, "model": "example-org/tiny@v1.0", "data": "squad-v1.0.1"},\n'
+      ' "instance_type": "ml.m5.large", "instance_count": 1, "max_runtime_minutes": 30}\n')
+VALIDATE = ('{"entrypoint": "run.py", "analysis": "analyze.py", "args": {"seed": 101, "model": "example-org/tiny@v1.0"},\n'
+            ' "instance_type": "ml.m5.large", "instance_count": 1, "max_runtime_minutes": 30}\n')
+
+
+def _refresh(tmp_path: Path, pins: str, *tests: str, t1: str = T1, code: str = "print('v1.1')\n") -> tuple[subprocess.CompletedProcess, Path]:
+    """Run the refresh entry's script on an original study whose T1 pins a model in ``args``."""
+    (command,) = [b for b in _bash(SKILL) if b.startswith("python3 - <scratch>/pins.txt")]
+    script = command.split("<<'EOF'\n", 1)[1].rsplit("EOF", 1)[0]
+    header = "# Notebook: demo\n\nOne entry per test.\n\n"
+    t2 = T1.replace('"seed": 1', '"seed": 2')
+    original, refresh = tmp_path / "studies" / "demo", tmp_path / "studies" / "demo-refresh-v1-1"
+    original.mkdir(parents=True)
+    refresh.mkdir()
+    (original / "NOTEBOOK.md").write_text(
+        f"{header}## T1: first\n\nPlan: x\n\n```job t1\n{t1}```\n\nWhat we saw: 0.9\n\n"
+        f"## T2: second\n\n```job t2\n{t2}```\n"
+    )
+    (refresh / "NOTEBOOK.md").write_text(header)
+    (refresh / "VALIDATION.md").write_text(f"# Validation: demo\n\nUntouched: seed = 101\n\n```job validate\n{VALIDATE}```\n")
+    (refresh / "run.py").write_text(code)
+    (tmp_path / "pins.txt").write_text(pins)
+    argv = [sys.executable, "-", str(tmp_path / "pins.txt"), str(original / "NOTEBOOK.md"), str(refresh), *tests]
+    return subprocess.run(argv, input=script, capture_output=True, text=True), refresh
+
+
+def test_the_refresh_script_moves_every_pin_into_the_copied_job_blocks(tmp_path):
+    run, refresh = _refresh(tmp_path, "Pin: example-org/tiny v1.0 -> v1.1\n", "T1")
+    assert run.returncode == 0, run.stderr
+    notebook, validation = (refresh / "NOTEBOOK.md").read_text(), (refresh / "VALIDATION.md").read_text()
+    assert "## R1: rerun of T1" in notebook and "## T" not in notebook and "What we saw" not in notebook
+    files = {"NOTEBOOK.md": notebook.encode(), "VALIDATION.md": validation.encode(),
+             "run.py": b"", "summarize.py": b"", "analyze.py": b""}
+    r1 = rj._job_spec(files, "r1", SETTINGS, "NOTEBOOK.md")  # run_job accepts the copied block
+    # The model moved, the seed stayed, and a longer version that only starts with the old pin stayed.
+    assert r1["args"] == {"seed": 1, "model": "example-org/tiny@v1.1", "data": "squad-v1.0.1"}
+    assert rj._job_spec(files, "validate", SETTINGS, "VALIDATION.md")["args"]["model"] == "example-org/tiny@v1.1"
+    assert "Untouched: seed = 101" in validation
+
+
+def test_the_refresh_script_fails_and_writes_nothing_when_an_old_pin_remains(tmp_path):
+    numeric = T1.replace('"seed": 1', '"seed": 1, "lib": 2.1')
+    for i, (pins, tests, t1, code, why) in enumerate([
+        ("Pin: tinylib 2.1 -> 2.2\n", ("T1",), numeric, "print(1)\n", "An old pin remains"),  # a number in args
+        ("Pin: example-org/tiny v1.0 -> v1.1\n", ("T1",), T1, "M = 'example-org/tiny@v1.0'\n", "run.py:1"),  # a missed line
+        ("Pin: example-org/tiny v1.0 -> v1.1\n", ("T9",), T1, "print(1)\n", "no T9 entry"),
+        ("example-org/tiny v1.0 v1.1\n", ("T1",), T1, "print(1)\n", "Pin: <artifact> <old> -> <new>"),
+    ]):
+        run, refresh = _refresh(tmp_path / str(i), pins, *tests, t1=t1, code=code)
+        assert run.returncode != 0 and why in run.stderr, (why, run.stderr)
+        assert "## R" not in (refresh / "NOTEBOOK.md").read_text()
+        assert "tiny@v1.0" in (refresh / "VALIDATION.md").read_text()
+
+
+def test_every_jobs_check_lasts_through_a_long_study():
+    creates = re.findall(r'`schedule\(action="create", name="study <repo>#<n> ([^"]*)"(.*?)\)`', SKILL)
+    jobs = [args for name, args in creates if "jobs" in name]
+    assert len(jobs) == 2 and all("max_fires=50" in args for args in jobs)
+    assert all("max_fires=50" in args for _, args in creates)
+    # Each finished test arms the next test's jobs check from its own wake-up. A child keeps at most
+    # its parent's remaining wake-ups, so 50 leaves room for many more than ten tests in a row.
+    (fires,) = {int(re.search(r"max_fires=(\d+)", args)[1]) for _, args in creates}
+    actor = Actor("slack:U0PI", "agent", "slack")
+
+    def arm(parent: Any, n: int) -> Any:
+        request = CheckRequest(name=f"study lab-program#7 jobs T{n}", code="x", session_id=SID, context={},
+                               expires_at=NOW + timedelta(days=13), max_fires=fires)
+        return checks.new_check_job(request, actor, NOW, [], job_id=f"j{n}", parent=parent)
+
+    parent = arm(None, 0)  # the review check, armed on a person's turn
+    for n in range(1, 21):
+        parent = dataclasses.replace(parent, check=parent.check.with_changes(fires=1))  # it woke once
+        parent = arm(parent, n)
+    assert parent.check.max_fires == fires - 20
+    skill = _flat(SKILL)
+    assert "So each check passes `max_fires=50`, and a study that runs longer than 14 days, or past 50 wake-ups, needs a person to ask again" in skill
+    assert "Every check passed `max_fires=50`" in _flat(GOALS)
+
+
+def test_a_change_after_the_validation_approval_voids_the_run():
+    skill, goals = _flat(SKILL), _flat(GOALS)
+    for text in (skill, goals, _flat((TEMPLATES / "VALIDATION.md").read_text())):
+        assert "as a deviation" not in text and "records each other" not in text
+    assert "Any other change, a deletion included, voids the validation run: stop and tell the PI" in skill
+    check = skill.split("**Freeze check**", 1)[1].split("9. **Review", 1)[0]
+    for token in ("`git diff --cached --name-status <approved-sha>`", "none of them as deleted", "must remove no line",
+                  "Anything else voids the validation run: write no verdict, tell the PI what changed, and stop",
+                  "A new validation needs a new approval at the head and new validation jobs"):
+        assert token in check, token
+    assert "run the freeze check (the last bullet) before you write anything" in skill
+    assert "Any other change voided the run: the agent wrote no verdict and told the PI" in goals
+    results = _flat((TEMPLATES / "RESULTS.md").read_text())
+    assert "how the approved jobs ran differently from VALIDATION.md" in results and "it voids the validation run" in results
+    # research-review's four freeze lines, and what the skill does on each.
+    for line in ("`Freeze: approved at <the SHA in your Validation jobs comment>`", "`Freeze: none (exploration only)`",
+                 "`Freeze: void at <S>` means a frozen file changed after S: the validation run is void",
+                 "`Freeze: not approved`"):
+        assert line in skill, line
+
+
+def test_the_three_sources_of_numbers_are_stated_in_the_skill_goals_and_persona():
+    skill, goals, persona = _flat(SKILL), _flat(GOALS), _flat(research.persona())
+    assert "A planned input (a seed, scale, sample size, cap, budget or job `args` value) comes from a committed job block, STUDY.md or VALIDATION.md" in skill
+    assert "An empirical result comes from a recorded job's output file that you downloaded and printed" in skill
+    assert "An accounting value (job status, hours, budget used and left) comes from `run_job list`" in skill
+    assert "A planned input: a committed job block, STUDY.md or VALIDATION.md" in goals
+    assert "A result: a recorded job's file printed in this conversation" in goals and "An accounting value: `run_job list`" in goals
+    assert "comes from a committed job block, STUDY.md or VALIDATION.md" in persona
+    assert "output file of a recorded job that you downloaded and printed" in persona
+    assert "Job status, hours and budget come from `run_job list`" in persona
+    for text in (skill, goals):
+        assert "never cite their numbers" in text or "No sandbox number is cited" in text
+
+
+def test_validation_declares_one_untouched_line_its_blocks_use():
+    text = (TEMPLATES / "VALIDATION.md").read_text()
+    section = text.split("## The untouched test", 1)[1].split("\n## ", 1)[0]
+    (line,) = [x for x in section.splitlines() if x.strip()]
+    arg, values = re.fullmatch(r"Untouched: (\w+) = (.+)", line).groups()
+    blocks = re.findall(r"^```job \S+\n(.*?)^```", text, re.M | re.S)
+    assert blocks and all(str(json.loads(b)["args"][arg]) in values.split(", ") for b in blocks)
+    skill = _flat(SKILL)
+    assert "The untouched test holds one line `Untouched: <arg> = <values>`" in skill
+    assert "no exploration job may use its `Untouched:` values" in skill
 
 
 def test_each_marker_the_skill_posts_has_its_fixed_first_line():
@@ -381,7 +518,7 @@ def test_each_marker_the_skill_posts_has_its_fixed_first_line():
         "first line is `**Validation jobs** at <full approved SHA>`",
         '"An approving review approves STUDY.md and its budget. I then run tests within the budget and post each result here.',
         "merge with these learnings, or ask for a validation of a named claim first",
-        "Its TL;DR must say `Freeze: approved at <the SHA in your Validation jobs comment>`",
+        "It must say `Freeze: approved at <the SHA in your Validation jobs comment>`",
         "`Freeze: none (exploration only)` when the PR has no VALIDATION.md",
     ):
         assert marker in skill, marker
@@ -453,9 +590,9 @@ def test_the_goals_check_every_gate_the_skill_sets():
             "`run_job list`",  # every number cites a recorded job
             "sandbox",  # sandbox numbers are never cited
             "varied",  # doubt: what was varied and whether it survived
-            "untouched seeds or data",
+            "`Untouched:",
             "(added lines) and `FINDINGS.md`",  # after the validation approval
-            "deviation",
+            "void",  # a change after the validation approval voids the run
             "`verdicts.json`",
             "row per hypothesis",
             "`research-review`",
@@ -471,7 +608,7 @@ def test_the_goals_grade_doubt_and_the_record():
         "each learning names what was varied and whether it survived, or is worded as tentative",
         "No variation was left out",
         "Each job's commit holds its entry's plan and blocks",
-        "Every number cites a job in `run_job list` and a file printed in this conversation",
+        "Every number has its source",
         "exploration rows are `learning`",
     ):
         assert check in goals, check

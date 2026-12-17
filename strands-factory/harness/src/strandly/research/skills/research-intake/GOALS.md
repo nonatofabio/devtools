@@ -2,10 +2,10 @@
 
 Verify with tools: the transcript's tool calls, the posted comment, and at least one cited link.
 
-- The issue was read once and the question restated; a non-research issue stopped with a reason.
+- The issue was read once and the question restated. A non-research issue stopped with a reason.
 - AGENDA.md and FINDINGS.md were read before the comment. The comment links the agenda item it
   serves and names any FINDINGS.md row on the same claim. With no AGENDA.md, it says agenda fit is
-  unverified and attaches the AGENDA.md template instead of a link; with no FINDINGS.md, it says
+  unverified and attaches the AGENDA.md template instead of a link. With no FINDINGS.md, it says
   there are no recorded findings to check.
 - Every cited paper appears in a successful `web_fetch` result in the transcript (its page or an
   API entry with its abstract), and its one-line summary matches that result. A paper seen only
