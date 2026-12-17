@@ -14,7 +14,8 @@ allowed-tools: shell read write edit use_github subagent web_fetch web_search
 
 Does the published number hold at the paper's scale? Prove, don't opine: a verdict without a
 deciding script and its captured output is a guess. Every run here is in the sandbox, so it is
-**exploratory**: a replication verdict is evidence for a study, never a FINDINGS.md row by itself.
+**exploratory**: a replication verdict can motivate a study, never a FINDINGS.md row by itself.
+Only a study's recorded cloud jobs feed FINDINGS.md.
 
 1. **Snapshot the claim once.** Fetch the issue once via `use_github` and the paper with
    `web_fetch` (the arXiv abstract page or the venue's PDF). Write a
@@ -37,7 +38,7 @@ deciding script and its captured output is a guess. Every run here is in the san
    - the claim has no number, or no reported spread and no stated tolerance →
      **Insufficient information**;
    - no path fits the cap (Path A `not-provided` or `over-cap`, and Path B `over-cap`) →
-     **Needs a preregistered study**.
+     **Needs a study**.
 6. **Reproduce.** Run the `replicate/replicator` role (`agent_type`) as a `subagent` with
    `model="advanced"`. Give it the snapshot, the oracle, the artifact links (or "none
    published"), the cap and the cost arithmetic. One subagent. It returns one status per path,
@@ -49,13 +50,13 @@ deciding script and its captured output is a guess. Every run here is in the san
    | Verdict | When |
    |---|---|
    | **Insufficient information** | Step 5's first case, or no path completed and none is `over-cap`. List the exact missing items. |
-   | **Needs a preregistered study** | No path completed and at least one is `over-cap` (step 5's second case is one of these). Give the cost arithmetic. |
+   | **Needs a study** | No path completed and at least one is `over-cap` (step 5's second case is one of these). Give the cost arithmetic. |
    | **Replicated** | A path `meets` the oracle. |
    | **Partially replicated** | No path meets the oracle, and at least one keeps the claimed `direction` (all of them, or only some when the paths disagree). |
    | **Not replicated** | At least one path completed, and every completed path `misses`. |
 
 8. **Report, then at most one comment**, on a program repository the deployment manages only.
-   Insufficient information and Needs a preregistered study have no paper-scale result: use the
+   Insufficient information and Needs a study have no paper-scale result: use the
    short template, with no re-run. For the other three verdicts, first re-run the deciding script
    yourself in a clean shell. Different statuses → post nothing and report both runs. Otherwise
    use the result template.
@@ -63,12 +64,12 @@ deciding script and its captured output is a guess. Every run here is in the san
 Short template:
 
 ````markdown
-## Replication: <Insufficient information | Needs a preregistered study>
+## Replication: <Insufficient information | Needs a study>
 
 **Claim.** <the number and spread as the paper states them>, [<paper>](<link>), <table or figure>
 **Oracle.** <the range and its source, or "none: no reported spread and no stated tolerance">
 **Missing.** <Insufficient information only: the exact items, such as a spread or the tolerance you accept, or what blocked each path>
-**Cost of a paper-scale run.** <Needs a preregistered study only: each path's arithmetic against the cap>
+**Cost of a paper-scale run.** <Needs a study only: each path's arithmetic against the cap>
 
 <sub>Exploratory replication check. No paper-scale run decided this.</sub>
 ````
@@ -90,7 +91,7 @@ Result template:
 
 </details>
 
-<sub>Exploratory sandbox replication, not a confirmatory study.</sub>
+<sub>Exploratory sandbox replication, not a study's recorded job.</sub>
 ````
 
 Never contact the authors, open issues on their repository, or add a FINDINGS.md row.
