@@ -45,6 +45,7 @@ Use `use_github` and a clone of the default branch (`git clone --filter=blob:non
 
    | Stage | When |
    |---|---|
+   | `changes requested` | A maintainer's latest review, counting only `APPROVED` and `CHANGES_REQUESTED`, is `CHANGES_REQUESTED` |
    | `ready to merge` | Every condition under **Ready to merge** holds |
    | `results under review` | RESULTS.md is in the PR |
    | `validation running` | The PR has a validation SHA (the jobs may have ended, with RESULTS.md not written yet) |
@@ -59,17 +60,19 @@ Use `use_github` and a clone of the default branch (`git clone --filter=blob:non
      `Verdict: changes-requested`, and one freeze line. A review by any other author never
      counts, whatever it says.
    - `Freeze: approved at <S>`: S equals the validation SHA, `git merge-base --is-ancestor <S>
-     <head>` succeeds, and `git diff --name-only <S> <head>` lists only
-     `studies/<slug>/RESULTS.md`, `studies/<slug>/NOTEBOOK.md` and `FINDINGS.md`. A later approval
-     of a results commit never moves the freeze.
+     <head>` succeeds, `git diff --name-only <S> <head>` lists only
+     `studies/<slug>/RESULTS.md`, `studies/<slug>/NOTEBOOK.md` and `FINDINGS.md`, and
+     `git diff --numstat <S> <head> -- studies/<slug>/NOTEBOOK.md` shows 0 deleted lines. A later
+     approval of a results commit never moves the freeze.
    - `Freeze: none (exploration only)`: VALIDATION.md is not in the PR, and a maintainer's
      `APPROVED` review is at some commit.
+   - `Freeze: void at <S>` or `Freeze: not approved` never counts.
    - No review thread has `isResolved: false`.
-   - No maintainer's latest review, counting only `APPROVED` and `CHANGES_REQUESTED`, is
-     `CHANGES_REQUESTED`.
 
-   For an `exploring` study, quote the first line and the `Budget:` line of your own latest
-   comment that starts with `**T<n>**`. None yet → "no test reported yet".
+   For a `changes requested` study, write that no new job starts until that maintainer approves
+   again or the review is dismissed, and name the maintainer. For an `exploring` study, quote the
+   first line and the `Budget:` line of your own latest comment that starts with `**T<n>**`. None
+   yet → "no test reported yet".
 4. **FINDINGS.md changes.** `git log --since=<cutoff> --date=iso-strict --format='%h %cd %s' -p -- FINDINGS.md`
    on the default branch. Quote each added row and each changed status as the diff shows it, with
    its study PR. A `learning`, `not supported` or `inconclusive` row is news like any other.
@@ -77,14 +80,15 @@ Use `use_github` and a clone of the default branch (`git clone --filter=blob:non
    (no comment starts with `## Research proposal:`), `proposal posted <date>`, or `study #<PR>`
    (an open study PR whose STUDY.md has a line that starts with `Question: #<issue>.`).
 6. **Decisions for the PI.** Only what the PI alone can do, each with its link:
-   - approve each `awaiting approval` study (STUDY.md and its budget), or ask for changes;
-   - approve or decline each `validation awaiting approval` study's VALIDATION.md at its head SHA;
-   - merge each `ready to merge` study;
-   - retract or keep the original finding for each `⚠ changed` line in an open refresh PR (its
-     STUDY.md starts with `Refresh of #`): in its NOTEBOOK.md `R<n>` entries, or in the
-     `## Refresh comparison` section of its RESULTS.md (the `study` skill writes both);
-   - review each open writeup and resolve its `⚠ UNSUPPORTED` markers;
-   - go or no-go on each question whose proposal has no study PR and no reply from the PI since.
+   - Approve again, or dismiss the review, for each `changes requested` study that should go on.
+   - Approve each `awaiting approval` study (STUDY.md and its budget), or ask for changes.
+   - Approve or decline each `validation awaiting approval` study's VALIDATION.md at its head SHA.
+   - Merge each `ready to merge` study.
+   - Retract or keep the original finding for each `⚠ changed` line in an open refresh PR (its
+     STUDY.md starts with `Refresh of #`). The line is in its NOTEBOOK.md `R<n>` entries, or in
+     the `## Refresh comparison` section of its RESULTS.md (the `study` skill writes both).
+   - Review each open writeup and resolve its `⚠ UNSUPPORTED` markers.
+   - Go or no-go on each question whose proposal has no study PR and no reply from the PI since.
 
 Every item links the issue, PR, comment or commit it came from. Never infer a stage, a row or a
 decision that no tool result shows. A source you could not read is one honest line.
@@ -114,7 +118,7 @@ Window: <cutoff> to <now> UTC. Cutoff: <the previous notes comment's link | firs
 - [ ] <the decision> ([#<n>](<link>))
 
 ### Open study PRs
-- [#<n>](<link>) <title>: `<stage>`<, for `exploring`: the first line and the `Budget:` line of the latest **T<n>** comment>
+- [#<n>](<link>) <title>: `<stage>`<, for `changes requested`: no new job starts until @<login> approves again or the review is dismissed><, for `exploring`: the first line and the `Budget:` line of the latest **T<n>** comment>
 
 ### FINDINGS.md changes
 - <the row, as the diff shows it> ([#<PR>](<link>))

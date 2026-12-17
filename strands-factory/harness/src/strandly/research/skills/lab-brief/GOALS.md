@@ -12,6 +12,6 @@ Verify with tools: re-read the written file and check items against the gatherer
 - Lab items quote rows and verdicts as FINDINGS.md and RESULTS.md state them, negative results
   included, and say which rows are learnings and which are validated.
 - Papers are capped at 8 and ranked by the agenda topics, or the fallback is stated.
-- Both sections present; an empty or failed source is one honest line. The TL;DR says nothing the
+- Both sections present. An empty or failed source is one honest line. The TL;DR says nothing the
   sections do not.
-- One unbroken line per bullet; no em or en dashes.
+- One unbroken line per bullet, and no em or en dashes.

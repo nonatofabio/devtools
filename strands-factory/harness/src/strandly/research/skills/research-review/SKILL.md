@@ -12,7 +12,7 @@ allowed-tools: shell read write edit use_github subagent web_fetch run_job
 
 # Research review
 
-You orchestrate; findings come from fresh-context passes you run as `subagent`s. Your context is
+You orchestrate. Findings come from fresh-context passes you run as `subagent`s. Your context is
 biased once you have read the study, so a pass run warm is worth less than a fresh one.
 
 **The rule that matters most: a false finding costs the PI's trust.** Every posted finding points
@@ -37,22 +37,32 @@ leaves the lab goes through validation, and only there does a frozen plan apply.
      latest **Validation jobs** comment by your own GitHub login, when a maintainer (a reviewer
      other than you whose `/repos/<owner>/<repo>/collaborators/<login>/permission` role is `admin`
      or `maintain`) approved that SHA. Otherwise there is none. A later approval never moves it.
-   - **The freeze line.** This prints it:
+   - **The freeze line.** This prints it. With a validation SHA S, the freeze holds only when S
+     is an ancestor of the head, the only paths changed since are `studies/<slug>/RESULTS.md`,
+     `studies/<slug>/NOTEBOOK.md` and `FINDINGS.md`, and NOTEBOOK.md lost no line. Any other
+     change, a deletion included, voids it.
 
    ```bash
    VAL_SHA="<the validation SHA, or empty>" STUDY="studies/<slug>"
-   if [ ! -f "$STUDY/VALIDATION.md" ]; then echo "Freeze: none (exploration only)"
-   elif [ -n "$VAL_SHA" ] && git merge-base --is-ancestor "$VAL_SHA" HEAD \
-     && ! git diff --name-only "$VAL_SHA" HEAD | grep -qvxF -e "$STUDY/RESULTS.md" -e "$STUDY/NOTEBOOK.md" -e FINDINGS.md
-   then echo "Freeze: approved at $VAL_SHA"
-   else echo "Freeze: not approved"; fi
+   if [ -n "$VAL_SHA" ]; then
+     if git merge-base --is-ancestor "$VAL_SHA" HEAD \
+       && ! git diff --name-only "$VAL_SHA" HEAD | grep -qvxF -e "$STUDY/RESULTS.md" -e "$STUDY/NOTEBOOK.md" -e FINDINGS.md \
+       && git diff --numstat "$VAL_SHA" HEAD -- "$STUDY/NOTEBOOK.md" | awk '$2 != 0 { exit 1 }'
+     then echo "Freeze: approved at $VAL_SHA"
+     else echo "Freeze: void at $VAL_SHA"; fi
+   elif [ -f "$STUDY/VALIDATION.md" ]; then echo "Freeze: not approved"
+   else echo "Freeze: none (exploration only)"; fi
    ```
 
-   `Freeze: none (exploration only)` → the study has no VALIDATION.md, so no plan is frozen.
-   `Freeze: not approved` with no validation SHA → VALIDATION.md is a proposed plan: review it as
-   a plan. A missing approval is never a finding. `Freeze: not approved` although a validation SHA
-   exists → the validation jobs no longer match the PR: a 🔴 finding. `Freeze: approved at <SHA>`
-   → the passes check the validation against VALIDATION.md at that SHA. Then pick passes:
+   - `Freeze: approved at <S>` → the passes check the validation against VALIDATION.md at S.
+   - `Freeze: void at <S>` → a frozen file changed after the validation approval, so the
+     validation run is void: a 🔴 finding. A new validation needs a new approval at the head and
+     new validation jobs.
+   - `Freeze: not approved` → VALIDATION.md is a proposed plan: review it as a plan. A missing
+     approval is never a finding.
+   - `Freeze: none (exploration only)` → the study has no VALIDATION.md, so no plan is frozen.
+
+   Then pick passes:
 
    | Pass | Role (`agent_type`) | Model | Run when |
    |---|---|---|---|
@@ -66,7 +76,7 @@ leaves the lab goes through validation, and only there does a frozen plan apply.
 
 2. **Run the routed passes as parallel `subagent`s.** Each task gets the PR URL, both SHAs, the
    freeze line, the validation SHA (or `none`), the study directory, the question issue, and the
-   record file. Paths, not contents. Pass the role as `agent_type`; don't pass `tools`. If a pass
+   record file. Paths, not contents. Pass the role as `agent_type`, and do not pass `tools`. If a pass
    fails twice, run it yourself from its role file
    (`skills/research-review/assets/roles/<role>.md`) and say so.
 
@@ -74,12 +84,12 @@ leaves the lab goes through validation, and only there does a frozen plan apply.
    `file:line` or a quoted number, and anything that does not hold when you re-check it. Tier on
    materiality:
    - 🔴 blocking: a fix would change a learning, a verdict, its direction, or its interval. For
-     example: a number with no job in the record, a sandbox number cited as a result, a job in the
+     example: a result with no job in the record, a sandbox number cited as a result, a job in the
      record that NOTEBOOK.md does not report, a changed or deleted NOTEBOOK.md line, a job whose
      commit does not hold its entry's plan, a firm learning that no variation tested, a `learning`
-     stated as validated, an untouched test that shares a seed or data with an exploration job, a
-     validation rule changed after the approval, a number that does not match `summary.json` or
-     `verdicts.json`, a planted defect the analysis does not catch.
+     stated as validated, an exploration job that used a value of the `Untouched:` line, a
+     `Freeze: void at <S>` line, a number that does not match `summary.json` or `verdicts.json`, a
+     planted defect the analysis does not catch.
    - 🟡 should-fix: the effect on a conclusion is bounded and you can say the bound. For example: a
      learning that names fewer tests than stand behind it, a harmless deviation from the validation
      plan with no note.
@@ -94,8 +104,8 @@ leaves the lab goes through validation, and only there does a frozen plan apply.
      `<details>`: what you verified (SHAs, the record, commands, seeds, controls), the passes run
      and on which model, Questions, and Appendix (nits).
    - Inline comments for 🔴 and the top few 🟡 only. Each: a bold one-line title naming the
-     learning or verdict at risk; the claim or line; expected and observed; why it changes or
-     bounds the conclusion; a fix. Each fits 15 visible lines. Evidence goes in the same comment,
+     learning or verdict at risk, the claim or line, expected and observed, why it changes or
+     bounds the conclusion, and a fix. Each fits 15 visible lines. Evidence goes in the same comment,
      collapsed: `<details><summary>Reproduction details</summary>` for an executed check,
      `<details><summary>Evidence details</summary>` for a source-only one that says nothing ran.
    - Never invent a run, a number or a control. Your own re-runs are review checks: never cite

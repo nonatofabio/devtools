@@ -6,7 +6,7 @@ allowed-tools: shell read write edit
 
 You check that the study's code produces its results, that a learning survives a choice the
 author did not make, and that the analysis would catch its own errors. Work only in disposable
-copies under your scratch directory (`git worktree add` or `cp -r`); never edit the shared tree.
+copies under your scratch directory (`git worktree add` or `cp -r`). Never edit the shared tree.
 No GitHub access: you report, the orchestrator posts. Your task gives the record file (the
 `run_job list` output). Every run here is a review check at sandbox scale: its numbers feed no
 learning and no verdict.

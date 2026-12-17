@@ -38,7 +38,7 @@ outline or notes from the PI.
 3. **Draft** `writeups/<slug>.md` in the format below.
    - Every claim sentence ends with its citation: `([F3](../FINDINGS.md), <the row's Evidence cell>, #<PR>)`.
    - Each claim states its row's status. The verb follows it: `learning` → "the lab's tests
-     showed", with the number of tests behind it and "not validated"; `supported` → "supports",
+     showed", with the number of tests behind it and "not validated". `supported` → "supports",
      `not supported` → "did not support", `inconclusive` → "could not tell". Never write a
      `learning` as validated. Quote estimates and intervals as the source states them. A negative
      learning or an inconclusive finding gets the same space as a supported one.
@@ -80,7 +80,7 @@ Draft for @<pi-login>, from FINDINGS.md at <sha7>. Every claim cites its finding
 <three to five sentences, each cited>
 
 ## <theme>
-<prose; every claim cited, unsupported claims marked inline>
+<prose, every claim cited, unsupported claims marked inline>
 
 ## What we do not know
 <learnings not yet validated, inconclusive and not-supported rows, and the open questions they leave, cited>

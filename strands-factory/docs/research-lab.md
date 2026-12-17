@@ -7,7 +7,7 @@ description: "Run a Strands Factory deployment as an applied-science lab: GitHub
 
 A research lab is a Strands Factory deployment that selects the research skill pack, `strandly.research`. The pack's skills serve a principal investigator (PI) and their team. They scope research questions, decide which ones deserve a study, run studies as a series of recorded tests, validate the claims that leave the lab, replicate published claims, review studies, and write a research brief. Every surface works as before: the portal, the CLI, Slack, GitHub `@mentions`, and schedules.
 
-A study explores. The agent designs a test that fits the budget and could support or kill a hypothesis, runs it, learns, and designs the next test. A failed test is a learning. Every test runs as a recorded cloud job, so every number traces to a job. Only a claim that leaves the lab goes through validation: one test on something the exploration never touched, with its decision rule written before it runs.
+A study explores. The agent designs a test that fits the budget and could support or kill a hypothesis, runs it, learns, and designs the next test. A failed test is a learning. Every test runs as a recorded cloud job, so every result traces to a job. Only a claim that leaves the lab goes through validation: one test on something the exploration never touched, with its decision rule written before it runs.
 
 ## GitHub is the lab
 
@@ -22,7 +22,17 @@ The lab keeps GitHub as its substrate. Each lab concept maps to a GitHub object.
 | Validation freeze | A maintainer's approving review at the head commit that holds VALIDATION.md |
 | Accepted finding | A merge. Negative results and dead ends merge too |
 
-The PI is a maintainer of the program repository. The PI approves a study and its budget once. The agent then runs tests within the budget without asking again, and reports each one on the pull request. A review that requests changes stops new jobs. Numbers come only from [research jobs](research-jobs.md): cloud jobs that run committed code, each recorded with its commit, spec, phase and arguments. Sandbox runs only prove that code runs, and nobody cites their numbers.
+The PI is a maintainer of the program repository. The PI approves a study and its budget once. The agent then runs tests within the budget without asking again, and reports each one on the pull request. A review that requests changes stops new jobs until that maintainer approves again or the review is dismissed.
+
+One prerequisite holds the single approval: leave GitHub's branch protection setting "Dismiss stale pull request approvals when new commits are pushed" off for a program repository. With the setting on, every push dismisses the study approval, and exploration stops before each new test, because each test pushes its plan before its jobs start. [Research jobs](research-jobs.md#the-approval-rule) gives the details.
+
+Every number has one of three sources:
+
+- A planned input (a seed, a scale, a sample size, a cap, a budget, a job argument) comes from the committed job block, STUDY.md or VALIDATION.md.
+- An empirical result comes from an output file of a recorded [research job](research-jobs.md), a cloud job that ran committed code. The agent downloads and prints the file, and cites it as (`<job>` `<file>`).
+- An accounting value (a job's status, its hours, the budget used and left) comes from `run_job list`.
+
+Sandbox runs only prove that code runs, and nobody cites their numbers.
 
 ## Program repository layout
 
@@ -64,11 +74,12 @@ The built-in skills stay available, so the same deployment can still review code
 
 Only `study` starts or stops a job. `research-review` reads the record with `run_job(action="list")`, which writes nothing. The other skills do not use `run_job`.
 
-`research-review` grades doubt, not conformance with a plan. For each learning it asks which of its own choices the study varied (resolution or scale, parameters, seeds, method, model, analysis) and whether the learning survived. It checks the record: every job in `run_job list` appears in NOTEBOOK.md, no pushed NOTEBOOK.md line changed, each job's commit holds its test's plan, and the untouched test shares no seed or data with an exploration job. Its reproducibility pass reruns at sandbox scale with new seeds, one alternative choice the author did not make, and a planted defect. The review states one freeze line:
+`research-review` grades doubt, not conformance with a plan. For each learning it asks which of its own choices the study varied (resolution or scale, parameters, seeds, method, model, analysis) and whether the learning survived. It checks the record: every job in `run_job list` appears in NOTEBOOK.md, no pushed NOTEBOOK.md line changed, and each job's commit holds its test's plan. VALIDATION.md declares its untouched input in one line, `Untouched: <arg> = <values>`, such as `Untouched: seed = 101, 102`. The review compares those values with that argument in every exploration job's arguments, and reads the code when the input is not a job argument. Its reproducibility pass reruns at sandbox scale with new seeds, one alternative choice the author did not make, and a planted defect. The review states one freeze line, computed in this order:
 
-- `Freeze: none (exploration only)`: the study has no VALIDATION.md.
-- `Freeze: not approved`: VALIDATION.md is in the PR and no maintainer approved its validation jobs. A missing approval is not a finding.
-- `Freeze: approved at <SHA>`: the commit in the agent's own **Validation jobs** comment, approved by a maintainer. Only RESULTS.md, NOTEBOOK.md and FINDINGS.md changed since.
+- `Freeze: approved at <SHA>`: the commit in the agent's own **Validation jobs** comment, approved by a maintainer, is an ancestor of the head. Only RESULTS.md, added NOTEBOOK.md lines and FINDINGS.md changed since.
+- `Freeze: void at <SHA>`: that commit exists, but another file changed or went away since, or a NOTEBOOK.md line changed. The validation run is void. A new validation needs a new approval at the head and new validation jobs.
+- `Freeze: not approved`: no such commit, and VALIDATION.md is in the PR. A missing approval is not a finding.
+- `Freeze: none (exploration only)`: no such commit, and the study has no VALIDATION.md.
 
 The skill posts its review as a comment and never submits an approving review, because only the PI approves a study or a validation. It runs its methods pass on the `outside` subagent model tier, a model family other than the default one. When the deployment configures no `outside` tier, that pass runs on `advanced`, and the review says so.
 
@@ -91,17 +102,17 @@ The `study` skill carries one accepted question to a merge request. It works ove
 
 ## Validate a claim
 
-A claim that leaves the lab needs a validation. When the PI asks for one, the agent writes VALIDATION.md: the claim, the tests behind it, the untouched test (new seeds, held-out data, another model, or another operating point that no exploration job used), the decision rules, the analysis plan, and the job blocks.
+A claim that leaves the lab needs a validation. When the PI asks for one, the agent writes VALIDATION.md: the claim, the tests behind it, the untouched test (new seeds, held-out data, another model, or another operating point that no exploration job used) with its `Untouched: <arg> = <values>` line, the decision rules, the analysis plan, and the job blocks.
 
-The PI's approving review at the head commit that holds VALIDATION.md freezes it, its job specs and the study code. The agent starts every validation spec before any commit and posts a **Validation jobs** comment at that commit. After that, only RESULTS.md, NOTEBOOK.md (added lines) and FINDINGS.md change. When every job ends, the agent writes RESULTS.md from `verdicts.json` and adds FINDINGS.md rows with the verdict status: `supported`, `not supported` or `inconclusive`. A negative or inconclusive verdict merges like any other.
+The PI's approving review at the head commit that holds VALIDATION.md freezes it, its job specs and the study code. The agent starts every validation spec before any commit and posts a **Validation jobs** comment at that commit. After that, only RESULTS.md, NOTEBOOK.md (added lines) and FINDINGS.md change. Any other change, a deletion included, voids the validation run. When every job ends, the agent writes RESULTS.md from `verdicts.json` and adds FINDINGS.md rows with the verdict status: `supported`, `not supported` or `inconclusive`. A negative or inconclusive verdict merges like any other.
 
 ## Refresh a baseline
 
 A finding holds for the versions its study pinned. When a model, a dataset, or a library changes, ask for a refresh, for example "use baseline-refresh: datasets 3.0.0 is out, for example-org/lab-program". The skill searches STUDY.md, NOTEBOOK.md, VALIDATION.md, `requirements.txt` and the code of every study for the pin. It collects the FINDINGS.md rows of each affected study's merged PR.
 
-It lists the affected studies and refreshes one per request: the one you name, or the only one. A refresh is a copy of the study on the branch `study/<slug>-refresh-<version>`, with only the pin lines changed, no RESULTS.md, and NOTEBOOK.md cut to its header. Its STUDY.md starts with the line `Refresh of #<N> (<original slug>)`. The skill pushes the branch and hands it to the `study` skill in the same turn. It opens no PR, requests no review, and arms no check. To refresh another study, ask again.
+It lists the affected studies and refreshes one per request: the one you name, or the only one. A refresh is a copy of the study on the branch `study/<slug>-refresh-<version>`, with only the pin lines changed, no RESULTS.md, and NOTEBOOK.md cut to its header. Its STUDY.md starts with the line `Refresh of #<N> (<original slug>)`. The skill pushes the branch and hands it to the `study` skill in the same turn, with one line `Pin: <artifact> <old> -> <new>` per pin change. It opens no PR, requests no review, and arms no check. To refresh another study, ask again.
 
-The `study` skill needs no new triage for a refresh. It plans one `R<n>: rerun of T<m>` entry per test that a finding cites, and reruns the validation when the original has VALIDATION.md. Each R entry ends with the comparison and marks a learning that no longer holds `⚠ changed`. RESULTS.md gets a `## Refresh comparison` section for validated rows. New FINDINGS.md rows start `Refresh of <F ID>:`. Nobody edits an old row. Whether to retract the original finding is the PI's decision.
+The `study` skill needs no new triage for a refresh. It plans one `R<n>: rerun of T<m>` entry per test that a finding cites, copies that test's job blocks with each pin change applied, and reruns the validation when the original has VALIDATION.md. Each R entry ends with the comparison and marks a learning that no longer holds `⚠ changed`. RESULTS.md gets a `## Refresh comparison` section for validated rows. New FINDINGS.md rows start `Refresh of <F ID>:`. Nobody edits an old row. Whether to retract the original finding is the PI's decision.
 
 ## Write up findings
 
@@ -117,6 +128,7 @@ A study's stage is the first row that matches:
 
 | Stage | When |
 |---|---|
+| `changes requested` | A maintainer's latest review, counting only approvals and change requests, requests changes |
 | `ready to merge` | Every Ready-to-merge condition below holds |
 | `results under review` | RESULTS.md is in the PR |
 | `validation running` | The PR has a validation SHA: the commit in the agent's own **Validation jobs** comment, approved by a maintainer |
@@ -125,9 +137,9 @@ A study's stage is the first row that matches:
 | `exploring` | A maintainer approved the PR at any commit |
 | `awaiting approval` | None of the above |
 
-Only maintainers, collaborators with the `admin` or `maintain` role, and the agent's own GitHub login move a stage. A review or comment by anyone else never counts. A study is `ready to merge` when the agent's own latest review at the head commit has the verdict `approve` and a freeze line, no review thread is unresolved, and no maintainer's latest review requests changes. `Freeze: approved at <SHA>` needs that SHA to be the validation SHA, with only `studies/<slug>/RESULTS.md`, `studies/<slug>/NOTEBOOK.md` and `FINDINGS.md` changed after it. `Freeze: none (exploration only)` needs no VALIDATION.md in the PR and a maintainer's approval at some commit.
+Only maintainers, collaborators with the `admin` or `maintain` role, and the agent's own GitHub login move a stage. A review or comment by anyone else never counts. A study is `ready to merge` when the agent's own latest review at the head commit has the verdict `approve` and a freeze line, and no review thread is unresolved. `Freeze: approved at <SHA>` needs that SHA to be the validation SHA, with only `studies/<slug>/RESULTS.md`, added lines of `studies/<slug>/NOTEBOOK.md` and `FINDINGS.md` changed after it. `Freeze: none (exploration only)` needs no VALIDATION.md in the PR and a maintainer's approval at some commit. `Freeze: void at <SHA>` and `Freeze: not approved` never count.
 
-For an `exploring` study, the notes quote the first line and the budget line of the agent's latest `**T<n>**` comment. The decisions for the PI are: approve each `awaiting approval` study and its budget, approve or decline each validation plan at its head commit, merge each `ready to merge` study, retract or keep each finding a refresh marks `⚠ changed`, review each writeup, and go or no-go on each open question. An open question finds its study through the line `Question: #<issue>` in STUDY.md.
+For a `changes requested` study, the notes say that no new job starts until that maintainer approves again or the review is dismissed. For an `exploring` study, the notes quote the first line and the budget line of the agent's latest `**T<n>**` comment. The decisions for the PI are: approve again or dismiss the review for each `changes requested` study that should go on, approve each `awaiting approval` study and its budget, approve or decline each validation plan at its head commit, merge each `ready to merge` study, retract or keep each finding a refresh marks `⚠ changed`, review each writeup, and go or no-go on each open question. An open question finds its study through the line `Question: #<issue>` in STUDY.md.
 
 Each meeting's window starts at the agent's previous notes comment on any issue titled "Lab meeting", open or closed. So a missed or extra meeting loses nothing, and closing the issue keeps the cutoff. The first meeting looks back 7 days. The notes state the cutoff and where it came from.
 

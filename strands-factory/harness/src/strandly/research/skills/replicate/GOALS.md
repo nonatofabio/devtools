@@ -17,7 +17,7 @@ Verify with tools: the claim snapshot, the cost arithmetic, the transcript and t
 - Replicated, Partially replicated and Not replicated: the `replicate/replicator` role ran as a
   `subagent` on `advanced` (or the warm run is disclosed), Path B was attempted whenever Path A
   did not meet the oracle, and every result number appears in the deciding run's output. Before
-  posting, the orchestrator re-ran the deciding script and got the same statuses; different
+  posting, the orchestrator re-ran the deciding script and got the same statuses. Different
   statuses meant no comment.
 - No invented run, seed or value.
 - At most one comment, on a repository the deployment manages, labeled exploratory. No FINDINGS.md
