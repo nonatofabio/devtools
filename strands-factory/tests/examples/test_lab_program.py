@@ -56,7 +56,7 @@ def test_prereg_job_specs_pass_run_job_validation(spec: str) -> None:
     assert SETTINGS is not None and "ml.m5.large" in SETTINGS.instance_types
     files = _study_files()
     assert set(files) == {"PREREG.md", "run.py", "analyze.py"}
-    job = rj._job_spec(files, spec, SETTINGS)
+    job = rj._job_spec(files, spec, SETTINGS, "PREREG.md")
     assert job["args"]["seed"] == {"primary": 1, "replication": 2}[spec]
     assert rj._JOB_NAME.fullmatch(f"{SETTINGS.tag}-abc1234-{spec}")
 
@@ -68,7 +68,7 @@ def test_prereg_holds_exactly_the_two_specs() -> None:
 
 def test_the_launcher_runs_the_study_at_a_tiny_scale(tmp_path: Path) -> None:
     files = _study_files()
-    job = rj._job_spec(files, "primary", SETTINGS)
+    job = rj._job_spec(files, "primary", SETTINGS, "PREREG.md")
     tiny = {**job, "args": {**job["args"], "replications": 25, "bootstrap": 40}}
     code, model = tmp_path / "code", tmp_path / "model"
     with tarfile.open(fileobj=io.BytesIO(rj._source_archive(files, tiny)), mode="r:gz") as tar:

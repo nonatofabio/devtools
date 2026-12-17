@@ -1,75 +1,127 @@
 ---
 title: "Research jobs"
-description: "Run a study's preregistered job as a SageMaker training job, only after a maintainer approves the study pull request at its head commit."
+description: "Run a study's tests as SageMaker training jobs within a budget that a maintainer approves once, record every job, and run validation jobs only at an approved head commit."
 ---
 
 # Research jobs
 
-A research program keeps its studies in a GitHub repository. Each study is a pull request (PR) with a `PREREG.md` file that fixes the question, the decision rules and the jobs to run. The `run_job` tool runs those jobs as Amazon SageMaker training jobs. The agent decides what to ask for, the sandbox explores, and the training job measures.
+A research program keeps its studies in a GitHub repository. Each study is a pull request (PR). The study's `STUDY.md` file gives the question and a budget in instance-hours. Its `NOTEBOOK.md` file holds one entry per test, with the job blocks of that test. An optional `VALIDATION.md` file holds a claim, the test that checks it, and the job blocks of that test. The `run_job` tool runs those jobs as Amazon SageMaker training jobs, and it records every job in a ledger. The agent decides what to ask for, the sandbox proves that the code runs, and the training job measures.
+
+A maintainer's approving review of the study PR approves the study and its budget. The agent then runs tests within the budget, one after another, without a new approval for each job. A job of a validation needs an approval at the exact head commit.
 
 ## What the tool does
 
-`run_job` has three actions.
+`run_job` has four actions.
 
 | Action | Input | What it does |
 |---|---|---|
-| `start` | `pr_url`, `study`, `spec` (default `primary`) | Checks the approval, reads the job spec, uploads the study code, and creates the training job |
+| `start` | `pr_url`, `study`, `spec`, `phase` (`explore` or `validate`, default `explore`) | Checks the approval and the budget, reads the job spec, records the job, uploads the study code, and creates the training job |
 | `status` | `job` | Returns the job's status, secondary status, failure reason, end time and output location |
 | `stop` | `job` | Stops the job |
+| `list` | `pr_url`, optional `study` | Returns every job of the PR from the ledger, and the study's budget when `study` is given. It writes nothing |
 
 Only the top agent gets the tool. A subagent never gets it, even when its role lists it. The tool exists only when GitHub is on and the job configuration below is present and valid.
 
-The model's input names a PR, a study directory and a spec name. Every value that matters for security comes from GitHub's answers or from configuration. The head commit, the approver, the approver's role and the job spec come from GitHub. The role, the bucket, the image and the caps come from configuration.
+The model's input names a PR, a study directory, a spec name and a phase. Every value that matters for security comes from GitHub's answers, from the ledger or from configuration. The head commit, the approver, the approved commit, the budget and the job spec come from GitHub. The hours that the study used come from the ledger and SageMaker. The role, the bucket, the image and the caps come from configuration.
 
 `start` works in this order:
 
-1. It parses the PR URL. The repository must be one the deployment manages, the same check `use_github` applies to writes.
+1. It parses the PR URL. The repository must be one the deployment manages, the same check `use_github` applies to writes. The phase must be `explore` or `validate`, and the spec name must be given.
 2. It reads the PR. The PR must be open. The tool takes the PR's head commit (SHA).
-3. It checks the approval at that SHA (see [The approval rule](#the-approval-rule)).
-4. It downloads the repository archive at the SHA and keeps only the study directory.
-5. It reads the `job <spec>` block from the study's `PREREG.md` and checks every field against the caps.
-6. Right before the upload, it reads the reviews and the approver's role again, then the PR last. The same approval must still hold, and the PR must still be open in the same repository at the same SHA. Otherwise nothing is written. This catches a push, close or review change made before that last PR read. A push after the last read can't be caught: the job then runs the SHA that was approved, and a new run needs a new approval.
-7. It adds a trusted launcher, `strandly_job.py`, and uploads the archive to the evidence bucket.
-8. It creates the training job and returns the job name, SHA, approver, instance, caps and S3 locations.
+3. It finds the approval for the phase (see [The approval rule](#the-approval-rule)). The approved commit is the **approval**.
+4. It reads the budget from `<study>/STUDY.md` at the approval (see [The budget](#the-budget)).
+5. It downloads the repository archive at the head SHA and keeps only the study directory.
+6. It reads the `job <spec>` block from the phase's plan file and checks every field against the caps. The plan file is `NOTEBOOK.md` for `explore` and `VALIDATION.md` for `validate`.
+7. It counts the study's hours in the ledger. If the hours used, the hours reserved and this job's reservation together exceed the budget, it refuses.
+8. Right before the first write, it reads the reviews and the approvers' roles again, then the PR last. The approver and the approval must be the same, and the PR must still be open in the same repository at the same SHA. Otherwise nothing is written. This catches a push, close or review change made before that last PR read. A push after the last read can't be caught: the job then runs the SHA that it read, under the approval that it read.
+9. It writes the job's ledger entry. Then it counts the hours again, with the new entry included. If another start took the rest of the budget in the meantime, it cancels the entry and refuses.
+10. It adds a trusted launcher, `strandly_job.py`, and uploads the archive to the evidence bucket.
+11. It creates the training job and returns the job name, SHA, phase, spec, approver, approval, instance, caps, S3 locations and the budget.
 
-The job name is `<tag>-<sha7>-<spec>`, where `<tag>` is the deployment's `ManagedBy` tag value (`{name}-{environment}`). The name is fixed by the commit and the spec. So each (SHA, spec) pair runs once, and a second start fails because the job exists. A new commit needs a new approval.
+If S3 or SageMaker refuses a call after the ledger write, the tool cancels the entry and reports the refusal.
+
+The job name is `<tag>-<sha7>-<spec>`, where `<tag>` is the deployment's `ManagedBy` tag value (`{name}-{environment}`). The name is fixed by the commit and the spec. So each (SHA, spec) pair runs once, and a second start fails because the ledger entry or the job exists. A new test needs a new spec name or a new commit.
 
 `status` and `stop` accept only names that start with `<tag>-`, so the agent can't read or stop another deployment's jobs.
 
 ## The approval rule
 
-A job starts only when all of these hold, as GitHub reports them:
+GitHub lists a PR's reviews oldest first. A reviewer's latest decision is their latest review with the state `APPROVED`, `CHANGES_REQUESTED` or `DISMISSED`. A comment-only review does not change a decision. Only a reviewer with the role `admin` or `maintain`, from `GET /repos/{owner}/{repo}/collaborators/{login}/permission`, counts. The `write` role is not enough. The agent's own GitHub account never counts.
 
-- Some review has the state `APPROVED` and its `commit_id` equals the head SHA.
-- The reviewer is not the agent's own GitHub account.
-- GitHub's `GET /repos/{owner}/{repo}/collaborators/{login}/permission` gives the reviewer the role `admin` or `maintain`. The `write` role is not enough.
-- No admin or maintainer has `CHANGES_REQUESTED` as their latest review. A comment-only review does not change a reviewer's latest decision.
+- **Explore.** The most recent maintainer whose latest decision is `APPROVED` authorizes the job, at any commit. That review's commit is the approval, and its author is the approver. A push does not end the approval. A newer approving review by a maintainer replaces it, with the budget at its commit.
+- **Validate.** A maintainer's `APPROVED` review must have a `commit_id` equal to the head SHA. The approval is the head SHA. A push moves the head SHA, so the old approval no longer counts.
+- **Both.** No maintainer may have `CHANGES_REQUESTED` as their latest decision. Such a review stops every start, for both phases, until that maintainer approves again or the review is dismissed. A dismissed approval does not count.
 
-A push to the PR moves the head SHA, so the old approval no longer counts. A dismissed approval does not count either.
+GitHub's branch protection setting "Dismiss stale pull request approvals when new commits are pushed" dismisses the study approval at every push. Exploration then stops after each push, because each test pushes its plan before its jobs start. Leave this setting off for a program repository. Validation does not need it: a validation job needs an approval at the exact head commit in any case.
+
+## The budget
+
+`<study>/STUDY.md` at the approval holds exactly one fenced block with the info string `budget`. Its body is strict JSON with exactly one key:
+
+````markdown
+```budget
+{"instance_hours": 20}
+```
+````
+
+`instance_hours` is a number above 0 and at most `STRANDLY_JOB_MAX_STUDY_HOURS`. The tool reads the file through GitHub's contents API at the approved commit, and the file must be at most 256 KB. A budget at a later, unapproved commit has no effect. To raise the budget, change `STUDY.md` and ask a maintainer to approve that commit.
+
+A job's **reservation** is `instance_count` × `max_runtime_minutes` / 60 instance-hours. The tool counts each ledger entry of the study in instance-hours:
+
+| The entry | Counts as |
+|---|---|
+| Cancelled | 0 |
+| SageMaker says `InProgress` or `Stopping` | Reserved: the reservation |
+| SageMaker says `Completed`, `Failed` or `Stopped` | Used: `BillableTimeInSeconds` × `InstanceCount` / 3600. Without a billable time, `TrainingTimeInSeconds` × `InstanceCount` / 3600. Without either, 0 |
+| SageMaker does not know the job, and the entry is less than 15 minutes old | Reserved: the reservation. The start is still in progress |
+| SageMaker does not know the job, and the entry is older | 0. The start failed before the job existed |
+
+A job starts only when used + reserved + its reservation is at most the budget. The refusal gives the numbers.
+
+## The job ledger
+
+The ledger is the record of every job. Each job has one JSON object at `s3://<bucket>/ledger/<owner>/<repo>/<number>/<job-name>.json`, where `<owner>/<repo>` is the PR's base repository. The tool writes it with `IfNoneMatch="*"`, so S3 refuses a second entry for the same job. Each entry holds these fields:
+
+| Field | Value |
+|---|---|
+| `job`, `repo`, `pr`, `sha`, `study`, `spec`, `phase` | The job name, the base repository, the PR number, the head SHA, the study directory, the spec name and the phase |
+| `approver`, `approval` | The maintainer and the commit of the approval |
+| `args`, `instance_type`, `instance_count`, `max_runtime_minutes` | From the job block |
+| `created` | The time of the write, in ISO 8601 UTC, for example `2026-12-17T12:00:00Z` |
+| `cancelled` | Only on a cancelled entry: the reason. The tool cancels an entry by overwriting it with the same fields and this one |
+
+A PR can have at most 1,000 entries, one `ListObjectsV2` page. Beyond that, `start` and `list` refuse. A bucket policy denies `s3:PutObject` and `s3:DeleteObject` under `ledger/` to every role but the agent runtime role. The bucket is versioned, so S3 keeps every earlier version of an entry.
+
+`list` returns every entry of the PR, oldest first, with these fields: `job`, `phase`, `sha`, `spec`, `args`, `instance`, `max_runtime_minutes`, `created`, `status`, `hours` and `output`. `status` is SageMaker's status, `Cancelled` or `NotFound`. `hours` is the count from the table above. `output` is the location of the job's results, when SageMaker reports one. With `study`, `list` also returns `budget` with `instance_hours`, `approval`, `approver`, `used`, `reserved` and `left`, from the latest maintainer approval. When no approval holds, a maintainer requested changes, or the budget block is not valid, `budget` is `null` and `budget_reason` says why.
 
 ## What the tool refuses
 
 The tool refuses the request, and starts nothing, when:
 
 - the PR URL is not a `https://github.com/<owner>/<repo>/pull/<number>` URL, or the repository is not managed,
+- the phase is not `explore` or `validate`, or no spec name is given,
 - the PR is closed or merged, or no approval meets the rule above,
-- the study path is absolute, contains `..`, is longer than 256 characters, or has no `PREREG.md` at the SHA. The path becomes a tag value, and SageMaker allows at most 256 characters,
-- `PREREG.md` has no `job <spec>` block, or more than one,
+- `STUDY.md` at the approval is missing, larger than 256 KB, or does not hold exactly one valid `budget` block,
+- the job does not fit in the budget,
+- the study path is absolute, contains `..`, or is longer than 256 characters. The path becomes a tag value, and SageMaker allows at most 256 characters,
+- the plan file is missing at the head SHA, or has no `job <spec>` block, or more than one,
 - the block is not strict JSON, has an unknown field, or lacks a required one,
 - the entrypoint or analysis is not a `.py` path inside the study, or does not exist at the SHA,
 - the instance type is not on the allow-list, or the instance count or runtime is above its cap,
 - the study holds a symbolic link, a special file, or a file or directory named `strandly_job.py` at its top level,
 - the archive holds an absolute or `..` path, more than 20,000 entries, or more than 1 GB unpacked (headers included),
 - the study is larger than 20 MB,
-- the PR, its head SHA or the approval changed between the first check and the upload.
+- the PR, its head SHA, the approver or the approval changed between the first check and the first write,
+- the ledger already has an entry for the job, or the PR has more than 1,000 entries,
+- another start took the rest of the budget between the first count and the ledger write.
 
 ## The job block
 
-A study's `PREREG.md` holds one fenced block per job spec. The info string is `job <spec>`, and the spec name is 1 to 16 characters of `a-z`, `0-9` and `-`. The body is strict JSON:
+A plan file holds one fenced block per job spec. The info string is `job <spec>`, and the spec name is 1 to 16 characters of `a-z`, `0-9` and `-`. Each spec name appears once in its file. The body is strict JSON:
 
 ````markdown
-```job primary
-{"entrypoint": "run.py", "analysis": "analyze.py", "args": {"seed": 1},
+```job t1
+{"entrypoint": "run.py", "analysis": "summarize.py", "args": {"seed": 1},
  "instance_type": "ml.m5.xlarge", "instance_count": 1, "max_runtime_minutes": 60}
 ```
 ````
@@ -83,7 +135,7 @@ A study's `PREREG.md` holds one fenced block per job spec. The info string is `j
 | `instance_count` | A whole number from 1 to `STRANDLY_JOB_MAX_INSTANCES` |
 | `max_runtime_minutes` | A whole number from 1 to 60 times `STRANDLY_JOB_MAX_RUNTIME_HOURS` |
 
-A reproducibility run is a second spec, for example `replication` with other seeds. The same approval freezes both specs.
+Push a test's plan and its job blocks, then start its jobs. The job runs the head commit, so the commit in the ledger holds the plan that came before the job.
 
 The training container runs `strandly_job.py`. The launcher runs the entrypoint with its arguments. It runs the analysis only if the entrypoint exits with 0. If either script fails, the launcher exits non-zero and the job fails. If the study has a `requirements.txt`, the training container installs it before the launcher starts.
 
@@ -93,8 +145,9 @@ The training container runs `strandly_job.py`. The launcher runs the entrypoint 
 |---|---|---|
 | Study code | `s3://<bucket>/code/<job-name>/sourcedir.tar.gz` | The agent runtime's tool code |
 | Results | `s3://<bucket>/jobs/<job-name>/output/model.tar.gz` | SageMaker, with the job role |
+| The job ledger | `s3://<bucket>/ledger/<owner>/<repo>/<number>/<job-name>.json` | The agent runtime's tool code |
 
-The results archive holds everything the job wrote to `$SM_MODEL_DIR`: run files under `runs/` and `verdicts.json` from the analysis script.
+The results archive holds everything the job wrote to `$SM_MODEL_DIR`: run files under `runs/`, and the analysis output. An exploration analysis writes `summary.json`, in any JSON form. A validation analysis writes `verdicts.json`:
 
 ```json
 {"hypotheses": {"H1": {"verdict": "supported", "estimate": 0.042, "interval": [0.011, 0.073],
@@ -103,7 +156,7 @@ The results archive holds everything the job wrote to `$SM_MODEL_DIR`: run files
 
 `verdict` is one of `supported`, `not supported` and `inconclusive`.
 
-Each job carries the tags `ManagedBy`, `repo`, `pr`, `sha`, `study`, `spec` and `approver`. So the job itself records which commit and which approval it ran under.
+Each job carries the tags `ManagedBy`, `repo`, `pr`, `sha`, `study`, `spec`, `phase`, `approver` and `approval`. So the job itself records which commit, which phase and which approval it ran under.
 
 ## Configuration
 
@@ -117,6 +170,7 @@ Set these in the config secret or the runtime's environment. The tool turns on o
 | `STRANDLY_JOB_INSTANCE_TYPES` | No | Comma-separated allow-list. Default `ml.m5.large,ml.m5.xlarge` |
 | `STRANDLY_JOB_MAX_RUNTIME_HOURS` | No | The runtime cap per job, 1 to 672. Default 24 |
 | `STRANDLY_JOB_MAX_INSTANCES` | No | The instance cap per job. Default 1 |
+| `STRANDLY_JOB_MAX_STUDY_HOURS` | No | The cap on a study's budget, in whole instance-hours. Default 100 |
 
 The `ResearchJobs` stack below creates the role and the bucket, and grants the agent runtime what the tool needs.
 
@@ -128,10 +182,10 @@ The stack creates these resources:
 
 | Resource | What it allows |
 |---|---|
-| Evidence bucket `<name>-<env>-research-<account>` | Private: all four Block Public Access settings, TLS only, S3-managed encryption, versioning, bucket-owner object ownership, kept on stack deletion. A bucket policy refuses writes under `jobs/` from any role but the job role |
-| Job role `<name>-<env>-research-job` | Trusted by `sagemaker.amazonaws.com` only for this account's `training-job/<tag>-*` jobs (`aws:SourceAccount` and `aws:SourceArn`). It reads `code/*`, writes `jobs/*`, writes this deployment's streams in `/aws/sagemaker/TrainingJobs`, and pulls the configured image |
-| Agent runtime grant | `CreateTrainingJob` and `AddTags` on `training-job/<tag>-*`, only with `ManagedBy=<tag>` and the job's tag keys, and `AddTags` only while creating. `DescribeTrainingJob` and `StopTrainingJob` on `training-job/<tag>-*`. `iam:PassRole` on the job role, only to SageMaker. Writes to `code/*` |
-| Sandbox grant | Reads `code/*` and `jobs/*`, and lists the bucket. No writes |
+| Evidence bucket `<name>-<env>-research-<account>` | Private: all four Block Public Access settings, TLS only, S3-managed encryption, versioning, bucket-owner object ownership, kept on stack deletion. A bucket policy refuses writes under `jobs/` from any role but the job role. It also refuses writes and deletes under `ledger/` from any role but the agent runtime role |
+| Job role `<name>-<env>-research-job` | Trusted by `sagemaker.amazonaws.com` only for this account's `training-job/<tag>-*` jobs (`aws:SourceAccount` and `aws:SourceArn`). It reads `code/*`, writes `jobs/*`, writes this deployment's streams in `/aws/sagemaker/TrainingJobs`, and pulls the configured image. It has no access to `ledger/*` |
+| Agent runtime grant | `CreateTrainingJob` and `AddTags` on `training-job/<tag>-*`, only with `ManagedBy=<tag>` and the job's tag keys, and `AddTags` only while creating. `DescribeTrainingJob` and `StopTrainingJob` on `training-job/<tag>-*`. `iam:PassRole` on the job role, only to SageMaker. Writes to `code/*`. Reads and writes `ledger/*`, and lists the bucket only under `ledger/` |
+| Sandbox grant | Reads `code/*` and `jobs/*`, and lists the bucket. No writes, and it cannot read ledger entries. The record reaches the model only through `run_job list` |
 | Check runner grant | `DescribeTrainingJob` on `training-job/<tag>-*`, and the job-name prefix in its environment |
 
 ## Wait for the job

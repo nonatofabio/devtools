@@ -26,6 +26,8 @@ _NAMING = Naming(name="example-agent", env="preview")
 _IMAGE = "111111111111.dkr.ecr.us-west-2.amazonaws.com/example-training:2.5-cpu"
 _JOBS = "arn:aws:sagemaker:us-west-2:111111111111:training-job/example-agent-preview-*"
 _SECRET = "arn:aws:secretsmanager:us-west-2:111111111111:secret:example/config-AbCdEf"
+_AGENT_ROLE_ARN = {"Fn::Join": ["", ["arn:", {"Ref": "AWS::Partition"},
+                                     ":iam::111111111111:role/example-agent-preview-agent-runtime-exec"]]}
 
 
 @pytest.fixture(scope="module")
@@ -40,6 +42,11 @@ def _policy(t: Template, name: str) -> dict[str, Any]:
 
 def _by_sid(statements: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {s.get("Sid", ""): s for s in statements}
+
+
+def _bucket_id(t: Template) -> str:
+    (bucket_id,) = t.find_resources("AWS::S3::Bucket")
+    return bucket_id
 
 
 def _role_id(t: Template) -> str:
@@ -62,7 +69,7 @@ def test_the_evidence_bucket_is_private_and_kept(template: Template) -> None:
     assert bucket["DeletionPolicy"] == "Retain" and "AccessControl" not in props
 
 
-def test_the_bucket_policy_denies_plain_http_and_foreign_result_writes(template: Template) -> None:
+def test_the_bucket_policy_denies_plain_http_and_foreign_result_and_ledger_writes(template: Template) -> None:
     (policy,) = template.find_resources("AWS::S3::BucketPolicy").values()
     statements = policy["Properties"]["PolicyDocument"]["Statement"]
     # Every "*" principal is a Deny with a condition: nothing here grants public access.
@@ -73,6 +80,11 @@ def test_the_bucket_policy_denies_plain_http_and_foreign_result_writes(template:
     assert results["Action"] == "s3:PutObject" and results["Principal"] == {"AWS": "*"}
     assert results["Condition"] == {"ArnNotEquals": {"aws:PrincipalArn": {"Fn::GetAtt": [_role_id(template), "Arn"]}}}
     assert json.dumps(results["Resource"]).endswith('"/jobs/*"]]}')
+    # The job ledger: only the agent runtime role writes or deletes an entry.
+    ledger = _by_sid(statements)["LedgerOnlyFromTheAgent"]
+    assert ledger["Action"] == ["s3:PutObject", "s3:DeleteObject"] and ledger["Principal"] == {"AWS": "*"}
+    assert ledger["Condition"] == {"ArnNotEquals": {"aws:PrincipalArn": _AGENT_ROLE_ARN}}
+    assert json.dumps(ledger["Resource"]).endswith('"/ledger/*"]]}')
 
 
 def test_the_job_role_reads_code_writes_results_logs_and_pulls_one_image(template: Template) -> None:
@@ -104,7 +116,7 @@ def test_the_agent_may_create_only_tagged_jobs_of_this_deployment_and_pass_only_
     policy = _policy(template, "example-agent-preview-research-jobs-agent")
     assert policy["Roles"] == ["example-agent-preview-agent-runtime-exec"]
     s = _by_sid(policy["PolicyDocument"]["Statement"])
-    keys = ["ManagedBy", "repo", "pr", "sha", "study", "spec", "approver"]
+    keys = ["ManagedBy", "repo", "pr", "sha", "study", "spec", "phase", "approver", "approval"]
     assert s["CreateResearchJobs"]["Condition"] == {
         "StringEquals": {"aws:RequestTag/ManagedBy": "example-agent-preview"},
         "ForAllValues:StringEquals": {"aws:TagKeys": keys},
@@ -122,6 +134,16 @@ def test_the_agent_may_create_only_tagged_jobs_of_this_deployment_and_pass_only_
     }
     assert s["WriteResearchCode"]["Action"] == "s3:PutObject"
     assert json.dumps(s["WriteResearchCode"]["Resource"]).endswith('"/code/*"]]}')
+    # The job ledger: read and write its entries, and list only under ledger/.
+    assert s["RecordResearchJobs"]["Action"] == ["s3:GetObject", "s3:PutObject"]
+    assert json.dumps(s["RecordResearchJobs"]["Resource"]).endswith('"/ledger/*"]]}')
+    assert s["ListResearchJobs"]["Action"] == "s3:ListBucket"
+    assert s["ListResearchJobs"]["Condition"] == {"StringLike": {"s3:prefix": "ledger/*"}}
+    assert s["ListResearchJobs"]["Resource"] == {"Fn::GetAtt": [_bucket_id(template), "Arn"]}
+    assert set(s) == {
+        "CreateResearchJobs", "TagResearchJobsOnCreate", "OperateResearchJobs", "PassResearchJobRole",
+        "WriteResearchCode", "RecordResearchJobs", "ListResearchJobs",
+    }
 
 
 def test_the_sandbox_reads_evidence_and_writes_none(template: Template) -> None:
@@ -129,6 +151,11 @@ def test_the_sandbox_reads_evidence_and_writes_none(template: Template) -> None:
     assert policy["Roles"] == ["example-agent-preview-sandbox-runtime-exec"]
     actions = {a for st in policy["PolicyDocument"]["Statement"] for a in [st["Action"]]}
     assert actions == {"s3:GetObject", "s3:ListBucket"}
+    # The record reaches the model only through run_job list: no ledger read here or for the job role.
+    assert "/ledger/" not in json.dumps(policy)
+    (job_policy,) = [p for p in template.find_resources("AWS::IAM::Policy").values()
+                     if p["Properties"]["Roles"] == [{"Ref": _role_id(template)}]]
+    assert "/ledger/" not in json.dumps(job_policy)
 
 
 def test_no_sagemaker_grant_has_a_wildcard_resource(template: Template) -> None:
